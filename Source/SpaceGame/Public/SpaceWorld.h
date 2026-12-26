@@ -681,6 +681,14 @@ public:
 	FString RootOutInformers(int32 MovementId, FSpaceFactions& Factions);
 	/** For checks: suspicion of the player by a power raised at once. */
 	void ForceSuspicion(ESpaceFaction Power, double By, FSpaceFactions& Factions) { Suspect(Power, By, TEXT("for the check"), Factions); }
+	/** For checks: a place's shortage of one good set at once, as a share of need. */
+	void ForceShortage(int32 Place, ESpaceGood Good, double Share)
+	{
+		if (FSpaceSettlement* Town = TownAt(Place))
+		{
+			Town->Short[static_cast<int32>(Good)] = FMath::Clamp(Share, 0.0, 1.0);
+		}
+	}
 	/** For checks: a place's mood and its underground set at once. */
 	void ForceUnrest(int32 Place, double Unrest, double Cells, double Garrison = -1.0)
 	{

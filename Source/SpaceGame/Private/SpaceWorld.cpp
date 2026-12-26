@@ -3926,7 +3926,7 @@ void FSpaceWorld::PostWork(FSpaceEconomy& Economy, FSpaceFactions& Factions)
 			continue;
 		}
 		const ESpaceFaction Owner = Factions.Owner(Town.Place);
-		for (const ESpaceGood Need_ : {ESpaceGood::Produce, ESpaceGood::Water, ESpaceGood::Medicine, ESpaceGood::FuelCells})
+		for (const ESpaceGood Need_ : {ESpaceGood::Produce, ESpaceGood::Water, ESpaceGood::Medicine, ESpaceGood::Machinery, ESpaceGood::Electronics, ESpaceGood::FuelCells, ESpaceGood::Alloys})
 		{
 			const int32 Good = I(Need_);
 			const int32 Key = 100000 + Town.Place * 32 + Good;
@@ -3949,7 +3949,7 @@ void FSpaceWorld::PostWork(FSpaceEconomy& Economy, FSpaceFactions& Factions)
 			Job.Giver = Owner < ESpaceFaction::Count ? I(Owner) : -1;
 			Job.WorldKey = Key;
 			Job.Title = FString::Printf(TEXT("Relief: %d t of %s for %s"), Job.Tonnes, *FString(FSpaceEconomy::Good(Need_).Name).ToLower(), *NameOf(Town.Place));
-			Job.Text = FString::Printf(TEXT("Its people are going without (%.0f%% short). The %s will pay well over the market for it, delivered here."), Town.Short[Good] * 100.0,
+			Job.Text = FString::Printf(TEXT("The place is running short (%.0f%% short). The %s will pay well over the market for it, delivered here."), Town.Short[Good] * 100.0,
 				FSpaceFactions::Info(Owner).Short);
 			Economy.Post(Job);
 		}

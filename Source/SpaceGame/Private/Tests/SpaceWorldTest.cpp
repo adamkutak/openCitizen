@@ -700,6 +700,52 @@ bool FSpaceShipKeepTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSpaceWorldIndustrialShortageTest, "SpaceGame.World.IndustrialShortage", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSpaceWorldIndustrialShortageTest::RunTest(const FString& Parameters)
+{
+	// A town short of machinery, not only food or fuel, posts a paid supply
+	// contract from the simulated shortage. Taking and delivering it pays
+	// the pilot and puts the parts into the town's stores.
+	FTestWorld W;
+	W.Build(13579u);
+	const int32 Place = FSpaceSystem::Station;
+	const ESpaceGood Good = ESpaceGood::Machinery;
+	FSpaceStock* Stores = W.World.StoresOf(W.Economy, Place, Good);
+	if (!TestTrue(TEXT("the station keeps machinery stores"), Stores != nullptr))
+	{
+		return true;
+	}
+	Stores->Stock = 0.0;
+	W.World.ForceShortage(Place, Good, 0.8);
+	W.World.PostWorkNow(W.Economy, W.Factions);
+	const FSpaceJob* Posted = nullptr;
+	for (const FSpaceJob* Each : W.Economy.Board(Place))
+	{
+		Posted = Each->WorldKey == 100000 + Place * 32 + static_cast<int32>(Good) ? Each : Posted;
+	}
+	if (!TestTrue(TEXT("an industrial shortage posts supply work"), Posted != nullptr))
+	{
+		return true;
+	}
+	TestTrue(TEXT("the contract asks for the short good"), Posted->Kind == FSpaceJob::EKind::Supply && Posted->Good == Good && Posted->Tonnes > 0 && Posted->Reward > 0);
+	AddInfo(FString::Printf(TEXT("posted: %s, %d cr: %s"), *Posted->Title, Posted->Reward, *Posted->Text));
+	const int32 JobId = Posted->Id;
+	const int32 Tonnes = Posted->Tonnes;
+	W.Economy.SetHoldKg(1.0e6);
+	TestTrue(TEXT("the shortage contract is taken"), W.Economy.Take(JobId));
+	W.Economy.Load(Good, Tonnes);
+	const int32 Before = W.Economy.Credits();
+	AddInfo(W.Economy.Arrive(Place));
+	for (const FSpaceJobResult& Result : W.Economy.TakeResults())
+	{
+		W.World.SupplyDelivered(Result, W.Economy);
+	}
+	TestTrue(FString::Printf(TEXT("delivered, the pilot is paid (%d cr)"), W.Economy.Credits() - Before), W.Economy.Credits() > Before);
+	Stores = W.World.StoresOf(W.Economy, Place, Good);
+	TestTrue(FString::Printf(TEXT("and the machinery is in store (%.0f t)"), Stores ? Stores->Stock : 0.0), Stores && Stores->Stock >= Tonnes - 0.5);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSpaceWorldSlipsTest, "SpaceGame.World.Slips", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSpaceWorldSlipsTest::RunTest(const FString& Parameters)
 {
