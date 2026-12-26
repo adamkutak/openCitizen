@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -16,6 +17,7 @@ if str(HERE) not in sys.path:
 
 import import_v7_articulated_ships as v7
 import ship_shell_material as shell
+from import_mended import corners, edges, misplaced
 from import_wyvern_refit import put_in_place, slots_with_faces
 
 imk = v7.imk
@@ -137,13 +139,16 @@ def _materials(items):
 def _import_solid():
     """What people walk on and bump into. Never drawn, so it keeps the old one's material."""
     old = _load(OLD_SOLID)
-    mesh = imk._import_glb_static_mesh(imk.prepare_multimat_glb(SOURCE/(SOLID_FILE or f"{SHIP}_refit_c.glb"), SHIP+"_refit_c", None), FOLDER+"/_Staging", FOLDER+f"/_Staging/Ready/SM_{SHIP}_refit_c")
+    flat = imk.prepare_multimat_glb(SOURCE/(SOLID_FILE or f"{SHIP}_refit_c.glb"), SHIP+"_refit_c", None)
+    mesh = imk._import_glb_static_mesh(flat, FOLDER+"/_Staging", FOLDER+f"/_Staging/Ready/SM_{SHIP}_refit_c")
     for i in range(len(mesh.get_editor_property("static_materials"))):
         mesh.set_material(i, old.get_material(0))
     mesh.get_editor_property("body_setup").set_editor_property("collision_trace_flag", old.get_editor_property("body_setup").get_editor_property("collision_trace_flag"))
-    new, was = mesh.get_bounding_box(), old.get_bounding_box()
-    if abs(new.min.x-was.min.x) > SOLID_STERN or not SOLID_BOW[0] < new.max.x < SOLID_BOW[1]:
-        raise ValueError(f"The solid does not fit the hull: {new}")
+    # (Its ends were compared with the old one's in the files. Here only: did it come in whole and in place? A Nanite box is wider than the mesh.)
+    new, model = edges(mesh), corners(flat)
+    fault = misplaced(model, new, new) if model and all(map(math.isfinite, (*new[0], *new[1]))) else f"its box is {new}"
+    if fault:
+        raise ValueError(f"The solid does not fit the hull: {fault}")
     del mesh
     return put_in_place(FOLDER+f"/_Staging/Ready/SM_{SHIP}_refit_c", SOLID)
 
