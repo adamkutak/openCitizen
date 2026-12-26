@@ -263,7 +263,10 @@ struct FSpacePrecipitation
 	{
 		if (!bKnowsVeil || !Paint.IsValid() || Opacity < .01) { return 0.; }
 		Paint->SetVectorParameterValue(TEXT("Zenith"), FLinearColor(FVector4f(FVector3f(Up), static_cast<float>(SightM))));
-		const double High = FMath::Clamp(EyeM.z - Floor, 0., 200.);
+		// (-PriorSprayHeight: as before, the land gone from 28 metres up.)
+		static const bool bPriorSpray = FParse::Param(FCommandLine::Get(), TEXT("PriorSprayHeight"));
+		const double High = bPriorSpray ? FMath::Clamp(EyeM.z - Floor, 0., 200.)
+			: SpaceRainSpeed::LayerHeight(EyeM.z - Floor, What == EVeil::Dust ? SpaceRainSpeed::SandM : What == EVeil::Snow ? SpaceRainSpeed::SnowM : SpaceRainSpeed::SprayM);
 		static const bool bNoSpray = FParse::Param(FCommandLine::Get(), TEXT("NoLowSpray"));
 		const bool bRain = What == EVeil::Rain;
 		const bool bSnowing = What == EVeil::Snow;

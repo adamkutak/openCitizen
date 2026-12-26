@@ -54,5 +54,25 @@ int main()
 			if (Mps / Rate > .7) { assert(Behind > 300); }
 		}
 	}
+	// The lowest layer, counted the way the material counts it (floats, build_precipitation.py): seen from any height it is as thick as it truly is.
+	auto Layer = [](double HighM, double Slope, double DeepM)
+	{
+		const float Rise = float(-Slope), Off = float(std::max(HighM, .01) / Slope), Up = float(LayerHeight(HighM, DeepM) / DeepM), Fall = Rise * Off / float(DeepM);
+		return double(Off * std::exp(-Up) * (std::abs(Fall) > .001f ? (1.f - std::exp(std::min(-Fall, Up))) / Fall : 1.f));
+	};
+	for (double DeepM : {SprayM, SnowM, SandM})
+	{
+		for (double HighM : {1.72, 10., 27., 28., 29., 36., 37., 96., 98., 100., 200., 1000., 10000.})
+		{
+			for (double Slope : {.02, .1, .24, .7, 1.})
+			{
+				const double True = DeepM / Slope * (1. - std::exp(-HighM / DeepM)), Got = Layer(HighM, Slope, DeepM);
+				assert(std::isfinite(Got) && std::abs(Got - True) < .01 * True + 1.e-4);
+			}
+		}
+		// (Without the limit it is no number from some height on: that was the fault.)
+		const float Up = float(100. / DeepM);
+		assert(!std::isfinite(std::exp(-Up) * (1.f - std::exp(Up))));
+	}
 	std::puts("rain and speed: ok");
 }

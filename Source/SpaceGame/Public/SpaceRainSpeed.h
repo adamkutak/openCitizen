@@ -30,6 +30,11 @@ namespace SpaceRainSpeed
 	inline bool Goes(double Mps, double Due) { return Mps > Strolls || Due > .25; }
 	inline bool SheetStands(double BeforeM) { return BeforeM > .05 && BeforeM < 1.; }
 
+	// The lowest layer of spray, snow or dust, this deep: the material raises e to height over depth, which past e^88 is no number any more, and it then
+	// took the thickest there is: from 28 metres up the spray hid all the land in every downpour. So far above a layer more height changes nothing.
+	constexpr double SprayM = .32, SnowM = .42, SandM = 1.1; // as in build_precipitation.py
+	inline double LayerHeight(double HighM, double DeepM) { return std::clamp(HighM, 0., 78.*DeepM); }
+
 	// The usual haze is left out of the picture where a veil hides what is far, and only as much as that veil really hides.
 	inline double HazeTaken(double Storm, double VeilDrawn) { return std::clamp(Storm, 0., 1.) * std::clamp(VeilDrawn, 0., 1.); }
 }
