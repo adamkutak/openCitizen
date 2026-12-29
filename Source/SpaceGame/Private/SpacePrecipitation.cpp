@@ -425,7 +425,9 @@ struct FSpacePrecipitation
 			Quad(At, Across*(150. + 130.*S.Seed + .16*Range), Across.Cross(Sight)*(38. + 34.*S.Seed + .05*Range), 60. + .98*S.Seed,
 				.8*Pour*Pour*smoothstep(ScudReach, 480., Range)*smoothstep(.12, .34, High/Range)*Whole);
 		}
-		VeilDrawn = Shroud(EVeil::Rain, FMath::Lerp(1100., 150., Pour), Wind, SpaceRainSpeed::Veil(Pour, Whole, EyeM.z - Floor), Pour * (.45 + 1.1*FMath::Clamp(Air.gust, 0., 1.)));
+		// (-RainSight=150: as before.)
+		static const double Sight = [] { float Told = SpaceRainSpeed::Downpour; FParse::Value(FCommandLine::Get(), TEXT("RainSight="), Told); return FMath::Clamp(double(Told), 50., 1100.); }();
+		VeilDrawn = Shroud(EVeil::Rain, SpaceRainSpeed::SightM(Pour, Sight), Wind, SpaceRainSpeed::Veil(Pour, Whole, EyeM.z - Floor), Pour * (.45 + 1.1*FMath::Clamp(Air.gust, 0., 1.)));
 		if (bNoSheets) { return; }
 		if (!bKnowsVeil) for (FSheet& S : Curtains)
 		{

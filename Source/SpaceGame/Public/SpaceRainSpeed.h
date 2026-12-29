@@ -23,6 +23,14 @@ namespace SpaceRainSpeed
 	// The veil that ends the sight in a downpour: by its density and the height over the land. Speed is no part of it, on purpose.
 	inline double Veil(double Pour, double Gain, double HighM) { return Ramp(.05, .6, Pour) * Gain * (1. - Ramp(900., 1400., HighM)); }
 
+	// How far one sees through the rain, metres: 1100 where it only just falls, and this far in the heaviest. At 150 a pilot a hundred metres up had no
+	// land at all. It enters above a pour of .3, so drizzle and steady rain keep their view. Speed is no part of it either.
+	constexpr double Downpour = 600., PriorDownpour = 150.;
+	inline double SightM(double Pour, double Heaviest)
+	{
+		return std::lerp(1100., std::lerp(PriorDownpour, Heaviest, Ramp(.3, .75, Pour)), std::clamp(Pour, 0., 1.));
+	}
+
 	// The eye moves after the rain was laid out about its last place. In flight, and after a cut, the whole field goes along to where the eye is now.
 	// At a walk it stays, for splashes lie on the ground, and only the veil is put down one step ahead. (Off: how far the eye is now from
 	// where it was; Due: from where its last step would have brought it; metres.)

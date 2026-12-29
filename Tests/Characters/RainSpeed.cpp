@@ -74,5 +74,13 @@ int main()
 		const float Up = float(100. / DeepM);
 		assert(!std::isfinite(std::exp(-Up) * (1.f - std::exp(Up))));
 	}
+	// How far one sees: in light rain as before, without a step, about 730 m from half strength on, 600 m in the heaviest.
+	for (double Pour = 0.; Pour <= 1.0001; Pour += .001)
+	{
+		const double Now = SightM(Pour, Downpour), Before = 1100. - 950. * std::min(Pour, 1.);
+		assert(std::abs(SightM(Pour, PriorDownpour) - Before) < 1.e-6 && Now >= Before - 1.e-6 && (Pour > .3 || std::abs(Now - Before) < 1.e-6));
+		assert(std::abs(SightM(Pour + .001, Downpour) - Now) < 2.);
+	}
+	assert(SightM(0., Downpour) == 1100. && std::abs(SightM(1., Downpour) - 600.) < 1.e-6);
 	std::puts("rain and speed: ok");
 }
