@@ -91,7 +91,8 @@ def poorer(row: dict, tags: dict[str, str], slots: int) -> str:
     """A model mended from a coarser file than the one the game was made of would make the picture worse. The game's own count is in its tags:
     that of Nanite, which leaves out a few slivers, or of the plain mesh."""
     game = next((int(tags[k]) for k in ("NaniteTriangles", "Triangles") if tags.get(k, "").isdigit() and int(tags[k])), 0)
-    here = row["triangles"]+row.get("taken", 0)
+    # (The cities' importer gives the model without its count.)
+    here = (row["triangles"] if "triangles" in row else triangles(row["flat"]))+row.get("taken", 0)
     if here < .97*game-4:
         return f"is made from a coarser file: {here:,} triangles, {game:,} in the game"
     if len(row["slots"]) < slots:
