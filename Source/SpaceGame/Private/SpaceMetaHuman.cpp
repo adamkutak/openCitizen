@@ -6223,6 +6223,10 @@ SpaceMetaHuman::EFaceLodTier SpaceMetaHuman::UpdateFaceLodAndRigLogic(
 				continue;
 			}
 			HangHair(GroomComp, Owner->GetActorUpVector());
+			// Brows, beard and lashes are small, and their bounds do not quite follow the face: close by they were culled while in plain sight, and a
+			// moustache at arm's length too. -PriorBrowBounds: as they come.
+			static const bool bPriorBounds = FParse::Param(FCommandLine::Get(), TEXT("PriorBrowBounds"));
+			if (!bPriorBounds && !GroomComp->GroomAsset->GetName().StartsWith(TEXT("Hair_")) && GroomComp->BoundsScale != 6.f) { GroomComp->SetBoundsScale(6.f); }
 			const bool bHasValidCards = GroomAssetSupportsCards(GroomComp->GroomAsset);
 			const bool bHasUsableStrands = GroomAssetHasUsableStrands(GroomComp->GroomAsset);
 			const int32 FirstCardsLod = FirstValidCardsLodIndex(GroomComp->GroomAsset);
