@@ -9,7 +9,6 @@
 #include "GameFramework/GameModeBase.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
-#include "PhysicsEngine/BodySetup.h"
 #include "SpaceCharacter.h"
 #include "SpaceReviewCamera.h"
 #include "SpaceSite.h"
@@ -71,12 +70,7 @@ void FSpaceDailyTake::BeginStairs(ASpaceSite& Site)
 	UStaticMeshComponent* Flight = NewObject<UStaticMeshComponent>(Stand);
 	Flight->SetMobility(EComponentMobility::Movable);
 	Flight->SetStaticMesh(Mesh);
-	if (UBodySetup* Body = Mesh->GetBodySetup(); High() && Body)
-	{
-		// (Nobody found a tread on the steep flight: what is solid of it seems to be a plain hull, not its steps. For this film, the steps as they are drawn.)
-		UE_LOG(LogTemp, Display, TEXT("[stairs] the flight's body: %d simple shapes, %d meshes, flag %d"), Body->AggGeom.GetElementCount(), Body->TriMeshGeometries.Num(), int32(Body->CollisionTraceFlag.GetValue()));
-		Body->CollisionTraceFlag = CTF_UseComplexAsSimple;
-	}
+
 	Flight->SetupAttachment(Stand->GetRootComponent());
 	Flight->SetCollisionProfileName(TEXT("BlockAll"));
 	Flight->RegisterComponent();
