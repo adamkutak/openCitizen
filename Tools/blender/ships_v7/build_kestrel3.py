@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apart      # noqa: E402
 import build_kestrel_square as square      # noqa: E402
 import fighter3_dash as dash      # noqa: E402
 import shrike_cockpit as cockpit      # noqa: E402
@@ -60,6 +61,7 @@ def build(output=OUTPUT):
         more, lost = backs.line(doc, json.loads(SEEN.read_text(encoding="utf-8")))
         print(f"{more:,} faces seen from behind have a second side; {len(lost)} points found nothing")
     doc.write(path)
+    apart.folder(output)
     return made
 
 
