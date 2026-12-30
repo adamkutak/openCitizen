@@ -14490,12 +14490,41 @@ void ASpaceNpc::BuildAppearance(const bool bDistant)
 			}
 		}
 	}
+	PutThingsAside(false);
 	if (!bDistant) { DropCloseupRequest(); }
 	const double BuildMs = (FPlatformTime::Seconds() - Started) * 1000.0;
 	if (BuildMs >= 8.0)
 	{
 		UE_LOG(LogTemp, Display, TEXT("[population] %s appearance %.1f ms"), *InRole, BuildMs);
 	}
+}
+
+/** A bag or a cup hung on at the hand of a body that was no longer there: at the person's feet, and the engine complained of it with every step. -PriorLooseThings. */
+void ASpaceNpc::PutThingsAside(const bool bAside)
+{
+	static const bool bPrior = FParse::Param(FCommandLine::Get(), TEXT("PriorLooseThings"));
+	if (bPrior || !Body) { return; }
+	if (bAside)
+	{
+		for (USceneComponent* Thing : TArray<USceneComponent*>(Body->GetAttachChildren()))
+		{
+			if (!IsValid(Thing) || Thing == HeldPropMeshComp || Thing->bHiddenInGame) { continue; }
+			PutAside.Emplace(Thing, Thing->GetAttachSocketName());
+			Thing->SetHiddenInGame(true, true);
+			if (!Thing->GetAttachSocketName().IsNone()) { Thing->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform); }
+		}
+		return;
+	}
+	if (!Body->GetSkeletalMeshAsset()) { return; }
+	for (const auto& Each : PutAside)
+	{
+		USceneComponent* Thing = Each.Key.Get();
+		if (!Thing) { continue; }
+		// (Unless it has gone somewhere else meanwhile.)
+		if (Thing->GetAttachParent() == Body && Thing->GetAttachSocketName().IsNone() && !Each.Value.IsNone()) { Thing->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform, Each.Value); }
+		Thing->SetHiddenInGame(false, true);
+	}
+	PutAside.Reset();
 }
 
 void ASpaceNpc::ReleaseAppearance(const bool bKeepCapsule)
@@ -14522,6 +14551,7 @@ void ASpaceNpc::ReleaseAppearance(const bool bKeepCapsule)
 		}
 	}
 	ResidentParts.Reset();
+	PutThingsAside(true);
 	Body->SetAnimInstanceClass(nullptr);
 	Body->EmptyOverrideMaterials();
 	Body->SetSkeletalMesh(nullptr);

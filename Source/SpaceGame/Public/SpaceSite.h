@@ -1637,6 +1637,9 @@ private:
 	FVector LastScreenEye = FVector::ZeroVector;
 	bool bDistantBody = false;
 	TArray<TWeakObjectPtr<USceneComponent>> ResidentParts;
+	/** What they had in their hands or on their back when their body was let go, and at which joint: put away until there is a body again. */
+	TArray<TPair<TWeakObjectPtr<USceneComponent>, FName>> PutAside;
+	void PutThingsAside(bool bAside);
 	bool bIsMetaHumanBody = false;
 	bool bYieldingConversationForPlayer = false;
 };
