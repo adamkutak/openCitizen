@@ -54,5 +54,51 @@ int main()
 			if (Mps / Rate > .7) { assert(Behind > 300); }
 		}
 	}
+	// The lowest layer, counted the way the material counts it (floats, build_precipitation.py): seen from any height it is as thick as it truly is.
+	auto Layer = [](double HighM, double Slope, double DeepM)
+	{
+		const float Rise = float(-Slope), Off = float(std::max(HighM, .01) / Slope), Up = float(LayerHeight(HighM, DeepM) / DeepM), Fall = Rise * Off / float(DeepM);
+		return double(Off * std::exp(-Up) * (std::abs(Fall) > .001f ? (1.f - std::exp(std::min(-Fall, Up))) / Fall : 1.f));
+	};
+	for (double DeepM : {SprayM, SnowM, SandM})
+	{
+		for (double HighM : {1.72, 10., 27., 28., 29., 36., 37., 96., 98., 100., 200., 1000., 10000.})
+		{
+			for (double Slope : {.02, .1, .24, .7, 1.})
+			{
+				const double True = DeepM / Slope * (1. - std::exp(-HighM / DeepM)), Got = Layer(HighM, Slope, DeepM);
+				assert(std::isfinite(Got) && std::abs(Got - True) < .01 * True + 1.e-4);
+			}
+		}
+		// (Without the limit it is no number from some height on: that was the fault.)
+		const float Up = float(100. / DeepM);
+		assert(!std::isfinite(std::exp(-Up) * (1.f - std::exp(Up))));
+	}
+	// An uneven frame rate must not show: at 200 m/s, every other picture twice as long, the step the gusts are drawn for stays within a tenth.
+	double Even = 0., Least = 1.e9, Most = 0.;
+	for (int I = 0; I < 240; ++I)
+	{
+		const double Dt = I % 2 ? 1./60. : 1./30.;
+		Even = Stride(Even, 200.*Dt, Dt);
+		if (I > 120) { Least = std::min(Least, Even); Most = std::max(Most, Even); }
+	}
+	assert(Least > 200./60. && Most < 200./30. && Most/Least < 1.1 && Stride(0., 0., .1) == 0.);
+	// How far one sees: in light rain as before, without a step, about 730 m from half strength on, 600 m in the heaviest.
+	for (double Pour = 0.; Pour <= 1.0001; Pour += .001)
+	{
+		const double Now = SightM(Pour, Downpour), Before = 1100. - 950. * std::min(Pour, 1.);
+		assert(std::abs(SightM(Pour, PriorDownpour) - Before) < 1.e-6 && Now >= Before - 1.e-6 && (Pour > .3 || std::abs(Now - Before) < 1.e-6));
+		assert(std::abs(SightM(Pour + .001, Downpour) - Now) < 2.);
+	}
+	assert(SightM(0., Downpour) == 1100. && std::abs(SightM(1., Downpour) - 600.) < 1.e-6);
+	// Never more than eight metres of gusts in one picture, and at a walk all of the way.
+	for (double Step : {0., .02, 3., 8., 10., 35., 200.}) { assert(Step * Crossed(Step) <= GustStep + 1.e-9 && (Step > GustStep || Crossed(Step) == 1.)); }
+	// Rain in flight: none of it lost, never a step on the way up, and short lines beside the point one flies towards.
+	for (double Mps = 0.; Mps < 900.; Mps += .5)
+	{
+		assert(DropsKept(Mps, 1.) == 1. && std::abs(DropsKept(Mps + .5, .6) - DropsKept(Mps, .6)) < .01);
+		for (double Aside : {0., .3, 1.}) { assert(std::abs(Lines(Mps + .5, Aside) - Lines(Mps, Aside)) < .02 && Lines(Mps, Aside) > .1); }
+	}
+	assert(Lines(0., 0.) == 1. && Lines(600., 0.) < .3 && Lines(600., 1.) > 1.8);
 	std::puts("rain and speed: ok");
 }
