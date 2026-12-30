@@ -1262,7 +1262,10 @@ bool ASpaceNpc::FloorUnder(const FVector& AtCm, FVector& OutFloor, const bool bR
 						Query, Surfaces))
 					{
 						const double FootZ = FVector::DotProduct(FootHit.ImpactPoint - CandFloor, SafeUp), FootDeltaZ = FMath::Abs(FootZ);
-						if (FVector::DotProduct(FootHit.ImpactNormal, SafeUp) >= 0.65) { Foot.Put(FootZ); }
+						static const bool bPriorSole = FParse::Param(FCommandLine::Get(), TEXT("PriorSole"));
+						const double Upward = FVector::DotProduct(FootHit.ImpactNormal, SafeUp);
+						if (!bPriorSole) { Foot.Put(i, FootZ, Upward); }
+						else if (Foot.Flank = 9; Upward >= SpaceTread::Flat && FootDeltaZ <= SpaceTread::MaxRise) { ++(FootDeltaZ <= SpaceTread::Level ? Foot.Same : FootZ > 0. ? Foot.Up : Foot.Down); } // (nine flanks: none of the new answers)
 						if (FootDeltaZ <= FootRise && FVector::DotProduct(FootHit.ImpactNormal, SafeUp) >= 0.65)
 						{
 							Held = Supported+1;
@@ -1355,6 +1358,25 @@ bool ASpaceNpc::FloorUnder(const FVector& AtCm, FVector& OutFloor, const bool bR
 				return true;
 			}
 			if (EdgeOff < 1.0e29 && !bRequireLanding) { OutFloor = Edge; return true; }
+			// -TellFloor: something was there and none of it would do: what it was, and how the four sides of a foot found it.
+			static const bool bTell = FParse::Param(FCommandLine::Get(), TEXT("TellFloor"));
+			static int32 Told = 0;
+			if (bTell && !bRequireLanding && Told < 60)
+			{
+				++Told;
+				for (const FHitResult& Hit : Hits)
+				{
+					FString Sides;
+					for (int32 I = 0; I < 4; ++I)
+					{
+						const FVector Base = Hit.ImpactPoint+(I < 2 ? TanA : TanB)*(I%2 ? -16. : 16.);
+						FHitResult Foot;
+						if (GetWorld()->LineTraceSingleByChannel(Foot, Base+SafeUp*26., Base-SafeUp*28., ECC_Visibility, Query, Surfaces)) { Sides += FString::Printf(TEXT(" %.1f/%.2f%s"), (Foot.ImpactPoint-Hit.ImpactPoint) | SafeUp, Foot.ImpactNormal | SafeUp, Foot.bStartPenetrating ? TEXT("in") : TEXT("")); }
+						else { Sides += TEXT(" none"); }
+					}
+					UE_LOG(LogTemp, Display, TEXT("[no floor] at %s: %s of %s, blocks %d, begins inside %d, %.2f cm over the place, normal %.3f, face %d; the four sides (cm/normal):%s"), *AtCm.ToCompactString(), *GetNameSafe(Hit.GetComponent()), *GetNameSafe(Hit.GetActor()), Hit.bBlockingHit, Hit.bStartPenetrating, (Hit.ImpactPoint-AtCm) | SafeUp, Hit.ImpactNormal | SafeUp, Hit.FaceIndex, *Sides);
+				}
+			}
 		}
 	}
 	// Close traffic may step away from the centreline. Require a real
@@ -1451,9 +1473,10 @@ bool ASpaceNpc::Advance(const FVector& InWay, const double Asked, const double D
 			// Felt for so far ahead, the second or third riser of any flight is a wall. Where steps lead up to it, only the step itself is asked about, as on the flights that are known.
 			if (bMet && !bStair && !Hit.bStartPenetrating && FeelsTreads())
 			{
+				static const bool bHigherStride = FParse::Param(FCommandLine::Get(), TEXT("HigherStride")); // (a first step of 26 cm: off until a film has shown it)
 				const FVector Met = Hit.ImpactPoint-FloorAt;
 				const FVector Flat = FVector::VectorPlaneProject(Met, SafeUp), Toward = Flat.GetSafeNormal(UE_SMALL_NUMBER, Try); // (at a slant a shoulder meets the riser first)
-				if (SpaceTread::LeadsUp(Met | SafeUp, Flat.Size(), [&](const double Ahead, double& Z) { return TreadAt(*GetWorld(), FloorAt+Toward*Ahead, SafeUp, Query, Surfaces, Z); }))
+				if (SpaceTread::LeadsUp(Met | SafeUp, Flat.Size(), [&](const double Ahead, double& Z) { return TreadAt(*GetWorld(), FloorAt+Toward*Ahead, SafeUp, Query, Surfaces, Z); }, bHigherStride ? SpaceTread::HighRise : SpaceTread::MaxRise))
 				{
 					double Next = 0.; // (at a run the step ends a tread higher: from the old height the riser after it is met)
 					TreadAt(*GetWorld(), FloorAt+Try*Step, SafeUp, Query, Surfaces, Next);
