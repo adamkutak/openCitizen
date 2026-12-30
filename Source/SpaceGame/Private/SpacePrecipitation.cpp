@@ -272,6 +272,9 @@ struct FSpacePrecipitation
 		const double High = bPriorSpray ? FMath::Clamp(EyeM.z - Floor, 0., 200.)
 			: SpaceRainSpeed::LayerHeight(EyeM.z - Floor, What == EVeil::Dust ? SpaceRainSpeed::SandM : What == EVeil::Snow ? SpaceRainSpeed::SnowM : SpaceRainSpeed::SprayM);
 		static const bool bNoSpray = FParse::Param(FCommandLine::Get(), TEXT("NoLowSpray"));
+		// (-PriorDustLevel: as before, a line across the dust at the height of the eye.)
+		static const bool bPriorLevel = FParse::Param(FCommandLine::Get(), TEXT("PriorDustLevel"));
+		Paint->SetVectorParameterValue(TEXT("Aloft"), FLinearColor(What == EVeil::Dust && !bPriorLevel ? 1.f : 0.f, 0.f, 0.f, 0.f));
 		const bool bRain = What == EVeil::Rain;
 		const bool bSnowing = What == EVeil::Snow;
 		if (bSnowing) { Paint->SetVectorParameterValue(TEXT("Earth"), FLinearColor(static_cast<float>(Gone.X), static_cast<float>(Gone.Y), 0.f, static_cast<float>(Low))); }
