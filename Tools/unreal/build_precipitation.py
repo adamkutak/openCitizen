@@ -20,7 +20,10 @@ return float3(.66, .80, 1.) * (core + glow) * UV.y * step(Along.x, Down) * Glow;
 """
 
 FALL_CODE = r"""
-struct FNoise { float At(float2 q, float s) { float2 i = floor(q), u = q-i; u = u*u*(3.-2.*u); float4 h = frac(abs(sin(float4(i.x,i.x+1.,i.x,i.x+1.)*127.1 + float4(i.y,i.y,i.y+1.,i.y+1.)*311.7 + s*74.7))*43758.5453); return lerp(lerp(h.x,h.y,u.x), lerp(h.z,h.w,u.x), u.y); } } Noise;
+struct FNoise { float At(float2 q, float s) { float2 i = floor(q), u = q-i; u = u*u*(3.-2.*u); float4 h = frac(abs(sin(float4(i.x,i.x+1.,i.x,i.x+1.)*127.1 + float4(i.y,i.y,i.y+1.,i.y+1.)*311.7 + s*74.7))*43758.5453); return lerp(lerp(h.x,h.y,u.x), lerp(h.z,h.w,u.x), u.y); }
+    // What the eye crosses within one picture it cannot see: in flight every picture had other gusts, and the storm flickered. (a: that way, in sizes of the form.)
+    float Left(float a) { return smoothstep(.55, .12, a); }
+    float Gust(float2 q, float k, float a) { return .5 + .60*(At(q, k+1.7) - .5)*Left(a) + .28*(At(q*2.3, k+2.9) - .5)*Left(a*2.3) + .12*(At(q*5.1, k+4.3) - .5)*Left(a*5.1); } } Noise;
 #define Grain(q, s) Noise.At(q, s)
 // Blown snow has the forms of blown sand, ten further on.
 bool Snowy = Payload.x > 9.5 && Payload.x < 18.;
@@ -34,8 +37,10 @@ float3 tint;
 // clear day it was a hard white chip, brighter than the ground under a closed sky. (No single place of the picture decides: a lamp may stand there.)
 float3 Weigh = float3(.25,.6,.15);
 float LowA = dot(max(See6,0.), Weigh), LowB = dot(max(See7,0.), Weigh), LowC = dot(max(See8,0.), Weigh);
+// High up in thick snowfall the ground is hidden, and white air lights the flakes from below as well: they were dark specks there. (Aloft.y 0: as before. Aloft.w: how bright they are there, in lights of the sky.)
+float Hides = Aloft.y*(1. - exp(-3.*max(abs(Axis.w) - 1., 0.)/max(Zenith.w, 1.)));
 float Ground = max(min(LowA, LowB), min(max(LowA, LowB), LowC)), HighUp = dot(max(See0,0.) + max(See1,0.) + max(See2,0.) + max(See3,0.) + max(See4,0.), Weigh)*.2;
-float FlakeLight = max(.88*Ground, .50*HighUp);
+float FlakeLight = max(.88*Ground, lerp(.50, max(Aloft.w, .94), Hides)*HighUp);
 if (Style > 81.5 && Style < 89.)
 {
     // Snowfall: the white-out by distance, thinner and thicker in gusts, snow driven low over the ground, and the flakes. The fraction of the
@@ -45,14 +50,17 @@ if (Style > 81.5 && Style < 89.)
     float2 way = float2(dot(v, Axis.xyz), dot(v, beside))/flat;
     float slope = clamp(rise/flat, -4., 4.), mps = max(length(Where.zw), .1);
     float2 blow = Where.zw/mps;
-    for (int k = 0; k < 3; ++k)
+    // Greater gusts further off take over from those that are lost at speed: a storm is as uneven in flight as it is to one who stands.
+    float lost = 0.;
+    for (int k = 0; k < (Smear > .01 ? 5 : 3); ++k)
     {
         float reach = 26.*pow(2.4, k), size = reach*.30, high = reach*slope;
-        float2 q = (way*reach + Where.xy - .9*Earth.xy + Where.zw*high*.10)/size + 7.3*k + high/size*.35;
-        float n = .60*Noise.At(q, k+1.7) + .28*Noise.At(q*2.3, k+2.9) + .12*Noise.At(q*5.1, k+4.3);
-        tau += (1. - .25*k)*(smoothstep(.28, .74, n) - .47)*smoothstep(.7, 1.1, off/reach);
+        float2 q = (way*reach + (Ride.z > .5 ? Ride.xy : Where.xy - .9*Earth.xy) + Where.zw*high*.10)/size + 7.3*k + high/size*.35;
+        float n = Noise.Gust(q, k, Smear/size);
+        tau += (k < 3 ? 1. - .25*k : .8*lost)*(smoothstep(.28, .74, n) - .47)*smoothstep(.7, 1.1, off/reach);
+        if (k < 2) lost += .5 - .5*Noise.Left(Smear/size);
     }
-    float path = min(max(off - 4., 0.)/max(Zenith.w, 1.), rise > 0. ? .75 + 3.*exp(-rise*3.2) : 9.);
+    float path = min(max(off - 4., 0.)/max(Zenith.w, 1.), rise > 0. ? .75 + 3.*exp(-rise*3.2) + Aloft.x*5.25*exp(-rise*rise*120.) : 9.); // (Aloft.x: or a line stood at eye level, twice as much came through just above it)
     float thick = path*clamp(1. + .8*tau, .15, 3.), up = max(abs(Axis.w) - 1., 0.)/.42, fall = rise*off/.42;
     float low = off*exp(-up)*(abs(fall) > .001 ? (1. - exp(min(-fall, up)))/fall : 1.), far = saturate(off/28.);
     float2 at = way*min(off, 90.) + Where.xy - .9*Earth.xy;
@@ -61,7 +69,9 @@ if (Style > 81.5 && Style < 89.)
     float threads = .55*Noise.At(at/float2(6.5, .8 + 2.*far), 2.3) + .45*lerp(Noise.At(at/float2(2.6, .34), 6.1), .5, far);
     float drift = min(low/5.*Earth.w, 2.2)*lerp(.12 + 1.9*smoothstep(.42, .78, threads), .75, far);
     thick += drift;
-    float veil = min(1. - exp(-thick), .985), flakes = 0., many = saturate(frac(Style)*1.15), pixel = max(length(fwidth(v))*.6, 1.e-4);
+    float veil = min(1. - exp(-thick), .985), flakes = 0., many = saturate((Style - 82.)*1.15), pixel = max(length(fwidth(v))*.6, 1.e-4);
+    // (Not the fraction of the style: with no flakes at all it is 82, on its way over the view a hair less, and its fraction then said "all of them",
+    // in single rows of pixels or in half the view.)
     // Seven depths, two layers each. A layer has a wind of its own, turned and slower or faster, and every flake its own curve in it: one
     // wind for all made them stars that ran out of a point. Near the eye they are few, large and out of focus; beyond some fifteen metres
     // there are none, only the veil. Streaks are for a blizzard.
@@ -114,17 +124,19 @@ if (Style > 79. && Style < 89.)
     float3 beside = cross(top, Axis.xyz)*(Axis.w < 0. ? -1. : 1.);
     float2 way = float2(dot(level, Axis.xyz), dot(level, beside)) / max(length(level), 1.e-3);
     float slope = clamp(rise / max(length(level), 1.e-3), -4., 4.), off = Depth*.01, tau = 0.;
-    for (int k = 0; k < 3; ++k)
+    float lost = 0.; // (as in snowfall)
+    for (int k = 0; k < (Smear > .01 ? 5 : 3); ++k)
     {
         float reach = (Dusty ? 9. : 70.)*pow(2.5, k), size = reach*(Dusty ? .60 : .13)*(1. - .08*k), high = reach*slope;
-        float2 q = (way*reach + Where.xy - (Dusty ? 0. : Where.zw)*high)/size + 7.3*k;
+        float2 q = (way*reach + (Ride.z > .5 ? Ride.xy : Where.xy) - (Dusty ? 0. : Where.zw)*high)/size + 7.3*k;
         if (Dusty) q += high/size*float2(.85, .6);
         q += .9*(float2(Noise.At(q*.55 + high/size*.12, k+3.), Noise.At(q*.61 - high/size*.16, k+5.)) - .5);
-        float n = .60*Noise.At(q, k+1.7) + .28*Noise.At(q*2.3, k+2.9) + .12*Noise.At(q*5.1, k+4.3);
-        tau += (1. - .25*k)*(Dusty ? 1.5 : 1.)*(smoothstep(.28, .74, n) - .47)*smoothstep(.7, 1.1, off/reach);
+        float n = Noise.Gust(q, k, Smear/size);
+        tau += (k < 3 ? 1. - .25*k : .8*lost)*(Dusty ? 1.5 : 1.)*(smoothstep(.28, .74, n) - .47)*smoothstep(.7, 1.1, off/reach);
+        if (k < 2) lost += .5 - .5*Noise.Left(Smear/size);
     }
     // (In a full downpour the sky is closed too: where sunlit cloud showed through it stood a shaft of cream, grainy behind the moving streaks.)
-    float lid = rise > 0. ? (Dusty ? .55 + 3.2*exp(-rise*4.) : .55 + .75*smoothstep(520., 160., Zenith.w) + 3.2*exp(-rise*4.2)) : 9.;
+    float lid = rise > 0. ? (Dusty ? .55 + 3.2*exp(-rise*4.) : .55 + .75*smoothstep(520., 160., Zenith.w) + 3.2*exp(-rise*4.2)) + Aloft.x*5.25*exp(-rise*rise*120.) : 9.; // (Aloft.x: as in snowfall)
     // (Dust comes on slowly with the distance: the stones before one's feet keep their colour and their shade, and stand out from what is behind.)
     float path = min((Dusty ? off*off/(off + 9.) : max(off - 14., 0.))/max(Zenith.w, 1.), lid), wisps = 0.;
     float thick = path*clamp(1. + (Dusty ? .85 : .60)*tau, .2, 3.);
@@ -169,6 +181,8 @@ if (Style > 79. && Style < 89.)
     if (Dusty)
     {
         float3 fine = lerp(Earth.rgb, dot(Earth.rgb, .3333)*float3(1.27,1.08,.42), .45);
+        // From a height there is no red ground beside it, and it has the hue of the air behind.
+        fine = lerp(fine, float3(1.98, .91, .17), Aloft.z);
         fine *= dot(Earth.rgb, grey)/max(dot(fine, grey), .01);
         mean = lerp(mean, fine*max(dot(mean, grey), .6*dot(max(See5,0.), grey)), lerp(.80, .94, exp(-max(rise, 0.)*5.)));
         return mean*(1. + .24*clamp(tau, -1., 1.) + .30*saturate(wisps/(thick + .05)))*(.88 + .18*exp(-abs(rise)*3.));
@@ -432,10 +446,22 @@ def fall_material():
         v.set_editor_property("parameter_name", name)
         v.set_editor_property("default_value", unreal.LinearColor(*value))
         given.append((name, v, "RGBA"))
+    # How far the eye goes from one picture to the next (m). 0: the gusts are as they are to one who stands.
+    smear = expr(m, unreal.MaterialExpressionScalarParameter, -1200, 2080)
+    smear.set_editor_property("parameter_name", "Smear")
+    smear.set_editor_property("default_value", 0.)
+    # Where the eye is among the gusts (m), which go along with a fast ship. z: use it.
+    ride = expr(m, unreal.MaterialExpressionVectorParameter, -1200, 2310)
+    ride.set_editor_property("parameter_name", "Ride")
+    ride.set_editor_property("default_value", unreal.LinearColor(0., 0., 0., 0.))
+    # Seen from the air. x: no line at eye level; y: flakes lit from below where the ground is hidden; z: how much of the dust's hue is the air's.
+    aloft = expr(m, unreal.MaterialExpressionVectorParameter, -1200, 2180)
+    aloft.set_editor_property("parameter_name", "Aloft")
+    aloft.set_editor_property("default_value", unreal.LinearColor(0., 0., 0., 0.))
     # The game fades the far forms itself; the engine's haze would swallow them.
     m.set_editor_property("use_translucency_vertex_fog", False)
     shader = custom_node(m, FALL_CODE, output.CMOT_FLOAT3,
-                         [("UV", uv, ""), ("Payload", params, ""), ("SurfaceWater", water_node(m, 55), ""), ("SurfaceState", state, ""), ("Sheets", sheets, ""), ("Behind", fade, ""), ("Depth", depth, ""), ("Toward", toward, ""), ("Now", now, "")] + given + sees,
+                         [("UV", uv, ""), ("Payload", params, ""), ("SurfaceWater", water_node(m, 55), ""), ("SurfaceState", state, ""), ("Sheets", sheets, ""), ("Behind", fade, ""), ("Depth", depth, ""), ("Toward", toward, ""), ("Now", now, ""), ("Smear", smear, ""), ("Ride", ride, "RGBA"), ("Aloft", aloft, "RGBA")] + given + sees,
                          -440, -260, extra_outputs=[("Alpha", output.CMOT_FLOAT1)])
     connect_property(shader, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     connect_property(shader, "Alpha", unreal.MaterialProperty.MP_OPACITY)
