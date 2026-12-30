@@ -185,10 +185,11 @@ class OrbitalDeckReports(unittest.TestCase):
             self.assertEqual([r[2] for r in groups["od01_stop"]],stops)
             self.assertGreater(stops[1]-stops[0],460.)
             track=[r[2] for r in groups["od01_gallery"]]
-            self.assertTrue(np.all(np.diff(track)==12.))
-            self.assertEqual({r[2] for r in groups["od01_shutter"]},set(track)-set(stops))
+            # (Neighbours stand a few millimetres apart so that their faces do not flicker: apart.json.)
+            self.assertTrue(np.all(np.abs(np.diff(track)-12.)<.005))
+            self.assertEqual({round(r[2],1) for r in groups["od01_shutter"]},{round(x,1) for x in track}-{round(x,1) for x in stops})
             self.assertEqual({r[3] for r in groups["od01_stop"]},{guide["gate_y_m"]})
-            self.assertAlmostEqual(track[-1]+14.,groups["od01_transfer"][0][2])
+            self.assertAlmostEqual(track[-1]+14.,groups["od01_transfer"][0][2],delta=.005)
             self.assertAlmostEqual(guide["car_floor_m"],carriage.CAR_DECK_Z)
 
     def test_runtime_prop_scaling_parity(self):

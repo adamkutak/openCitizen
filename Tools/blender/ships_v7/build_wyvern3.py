@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apart
 import build_wyvern2 as second
 import wyvern2_dash as was
 
@@ -181,6 +182,7 @@ def build(output=OUT):
         doc.write(output/f"{name}.glb")
         report["meshes"][name] = {"filename": f"{name}.glb", "triangles": piece.count(), "paints": sorted(piece.p)}
     (output/"manifest.json").write_text(json.dumps(report, indent=1))
+    apart.folder(output)
     return report
 
 

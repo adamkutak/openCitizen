@@ -8,7 +8,7 @@
   ],
   "yaw": 0.0,
   "host": "orbit_highport",
-  "host_sha1": "c8ea8ff64d04583c11e9336d55278b81af25f666",
+  "host_sha1": "e60a1ce1b27fde859b2af084720793bbded2083e",
   "required": [
     "/Game/Art/Modular/StarlingPost/SM_sp01_transfer",
     "/Game/Art/Modular/StarlingPost/SM_sp01_transfer_glass",

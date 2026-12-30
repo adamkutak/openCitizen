@@ -96,7 +96,7 @@ make test                                                        # planet librar
 python3 Tools/build_v01_linux.py --check-only --strict-cpp       # settings, asset folders, common mistakes in C++
 ```
 
-The generators and their tests under `Tools` also need `pip install numpy scipy pillow "shapely>=2.1"`. Many of those tests read source
+The generators and their tests under `Tools` also need `pip install numpy scipy numba pillow "shapely>=2.1"`. Many of those tests read source
 models that are not part of the download, so they fail with "Missing …" on a fresh machine. That is expected; the two checks above must pass.
 
 Then make a branch and read [CONTRIBUTING.md](../CONTRIBUTING.md).
