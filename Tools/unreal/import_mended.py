@@ -1,6 +1,7 @@
 """Puts mended meshes in the place of the ones in the game and changes nothing but their shape.
 
-  import_mended.py LIST        LIST: json rows {"asset": "/Game/.../SM_x", "glb": file below the project, "triangles": n}
+  import_mended.py LIST        LIST: json rows {"asset": "/Game/.../SM_x", "glb": file below the project, "triangles": n, "taken": m}
+                               taken: how many doubled triangles the mending took out (none if it is not there)
 
 Paints (by the name of their slot), collision, Nanite's settings, shadows and tags come from the mesh that is there, so no kit's rules are
 asked again. A mesh whose slots are not the same, or that comes in with another number of triangles, stays as it was. (The mending:
@@ -86,6 +87,19 @@ def plain(name: str) -> str:
     return "".join(c if c.isalnum() else "_" for c in name).lower()
 
 
+def poorer(row: dict, tags: dict[str, str], slots: int) -> str:
+    """A model mended from a coarser file than the one the game was made of would make the picture worse. The game's own count is in its tags:
+    that of Nanite, which leaves out a few slivers, or of the plain mesh."""
+    game = next((int(tags[k]) for k in ("NaniteTriangles", "Triangles") if tags.get(k, "").isdigit() and int(tags[k])), 0)
+    # (The cities' importer gives the model without its count.)
+    here = (row["triangles"] if "triangles" in row else triangles(row["flat"]))+row.get("taken", 0)
+    if here < .97*game-4:
+        return f"is made from a coarser file: {here:,} triangles, {game:,} in the game"
+    if len(row["slots"]) < slots:
+        return f"has fewer paints: {len(row['slots'])}, {slots} in the game"
+    return ""
+
+
 def edges(mesh) -> tuple[tuple[float, ...], tuple[float, ...]]:
     box = mesh.get_bounding_box()
     return (box.min.x, box.min.y, box.min.z), (box.max.x, box.max.y, box.max.z)
@@ -103,6 +117,9 @@ def swap(row: dict) -> str:
     order = [s.get_editor_property("material_interface") for s in old.get_editor_property("static_materials")]
     if {plain(s) for s in row["slots"]} != set(paint) and len(row["slots"]) != len(order):
         return f"has other slots: {sorted(paint)} there, {sorted(row['slots'])} new"
+    book = assets.find_asset_data(where)
+    if fault := poorer(row, {k: str(book.get_tag_value(k) or "") for k in ("NaniteTriangles", "Triangles")}, len(order)):
+        return fault
     if old.get_sockets_by_tag(""):
         return "has sockets, which would be lost"
     nanite = old.get_editor_property("nanite_settings").copy()
