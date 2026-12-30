@@ -382,6 +382,7 @@ private:
 		const FVector2D& GroundVelLocalMps) const;
 	void ApplyFirstPersonNeckVisibility(bool bFirstPerson);
 	void UpdatePlayerCamera(float DeltaTime, bool bSnapImmediate);
+	void CutView() const;
 	void ResetCameraSmoothing();
 	int32 MaxMagazineRounds() const;
 	bool HasChargePackInBelt() const;
@@ -482,6 +483,8 @@ private:
 	bool bMetaHumanBody = false;
 	bool bLastThirdPerson = false;
 	FVector EyeInChest = FVector::ZeroVector; // the eye point inside the helmet, in the chest bone's axes
+	FVector HeadRestCm = FVector::ZeroVector; // the head joint of the standing body, in the body's own axes
+	bool bHeadDue = false; // the view is changing: the head comes or goes once the camera is there
 	FVector EyeAt = FVector(10.5, 0.0, 80.0); // the eye from the middle of the body, forward and up, cm: the body's own report says where
 	FTransform HipMount = FTransform::Identity; // where the pistol hangs when put away, in the thigh bone's axes
 	bool bHipMountGiven = false;

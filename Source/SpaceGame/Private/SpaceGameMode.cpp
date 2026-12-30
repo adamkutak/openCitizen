@@ -7440,9 +7440,16 @@ void ASpaceGameMode::TickWalk(const float DeltaSeconds)
 		Commands.bUse = true; // put it down again
 		bWalkDropped = true;
 	}
-	if (bWalkDropped && T >= WalkPickedAt + 2.6 && T < WalkPickedAt + 2.6 + DeltaSeconds * 1.5)
+	if (bWalkDropped && T >= WalkPickedAt + 4.6 && T < WalkPickedAt + 4.6 + DeltaSeconds * 1.5)
 	{
 		Commands.Select = 1; // the pistol, once the crate is down
+	}
+	// (It goes down when it is up: the picture of it was taken while they were still lifting.)
+	static double SetsDownAt = -1.;
+	if (SetsDownAt < 0. && bWalkDropped && Walker->FocusPrompt() == TEXT("Setting crate down"))
+	{
+		SetsDownAt = T;
+		Commands.PitchRad = -.7;
 	}
 	bWalkCarried = bWalkCarried || Walker->IsCarrying();
 	Walker->Script = Commands;
@@ -7486,8 +7493,9 @@ void ASpaceGameMode::TickWalk(const float DeltaSeconds)
 		{15.6, TEXT("body_firing"), true, 0.0, 330.0},
 		{WalkPickedAt > 0.0 ? WalkPickedAt + 1.0 : 1e9, TEXT("3"), false, 0.0, 0.0},
 		{WalkPickedAt > 0.0 ? WalkPickedAt + 1.4 : 1e9, TEXT("body_carrying"), true, 140.0, 300.0},
-		{WalkPickedAt > 0.0 ? WalkPickedAt + 3.2 : 1e9, TEXT("body_pistol"), true, 150.0, 240.0},
-		{WalkPickedAt > 0.0 ? WalkPickedAt + 3.5 : 1e9, TEXT("4_pistol"), false, 0.0, 0.0},
+		{SetsDownAt > 0.0 ? SetsDownAt + .55 : 1e9, TEXT("4_setting_down"), false, 0.0, 0.0},
+		{WalkPickedAt > 0.0 ? WalkPickedAt + 6.0 : 1e9, TEXT("body_pistol"), true, 150.0, 240.0},
+		{WalkPickedAt > 0.0 ? WalkPickedAt + 7.5 : 1e9, TEXT("5_pistol"), false, 0.0, 0.0}, // (well after the outside view: the camera needs a few frames to come in)
 	};
 	if (WalkPictures < UE_ARRAY_COUNT(Pictures))
 	{

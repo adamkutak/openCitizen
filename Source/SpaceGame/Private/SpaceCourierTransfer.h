@@ -19,6 +19,7 @@ struct FSpaceCourierTransfer
 	EStep Step() const { return Task; }
 	double Elapsed() const { return Clock; }
 	const FMove& Motion() const { return Pose; }
+	double EyeGapCm=0.; // the most the view has been from the bearer's own eyes so far
 	FString Prompt(const ASpaceCharacter& By) const;
 
 private:

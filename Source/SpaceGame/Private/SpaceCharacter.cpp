@@ -1,5 +1,6 @@
 #include "SpaceCharacter.h"
 #include "SpaceFootHud.h"
+#include "SpaceHeadView.h"
 #include "SpaceBenchWorld.h"
 #include "SpaceRampHelp.h"
 #include "SpaceStreetcar.h"
@@ -335,6 +336,15 @@ void ASpaceCharacter::SetFirstPerson(const bool bFirstPerson)
 {
 	bThirdPerson = !bFirstPerson;
 	bLastThirdPerson = bThirdPerson;
+	// While it is their view that changes the camera is still on its way: UpdatePlayerCamera changes the head over when it is there.
+	static const bool bPriorHead = FParse::Param(FCommandLine::Get(), TEXT("PriorHeadView"));
+	const APlayerController* Sees = Cast<APlayerController>(GetController());
+	if (!bPriorHead && bCachedCameraValid && !bRiding && !bSeatedInShip && Sees && Sees->GetViewTarget() == this)
+	{
+		bHeadDue = true;
+		return;
+	}
+	bHeadDue = false;
 	if (bMetaHumanBody)
 	{
 		// Strands nobody can see still cost a full shadow pass on foot. The hidden head keeps casting its own shadow.
@@ -346,6 +356,7 @@ void ASpaceCharacter::SetFirstPerson(const bool bFirstPerson)
 
 void ASpaceCharacter::SetPilotHeadHidden(const bool bHidden)
 {
+	bHeadDue = false;
 	if (bMetaHumanBody)
 	{
 		// Restore the bound pilot hair before any external view of the
@@ -494,6 +505,7 @@ void ASpaceCharacter::BuildBody()
 			if (HeadIdx != INDEX_NONE)
 			{
 				const FVector HeadRef = FAnimationRuntime::GetComponentSpaceTransformRefPose(RefSkel, HeadIdx).GetLocation();
+				HeadRestCm = HeadRef;
 				EyeAt = FVector(HeadRef.Y + 10.5, 0.0, HeadRef.Z + 8.0 - GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
 			}
 		}
@@ -855,6 +867,14 @@ void ASpaceCharacter::StopRiding()
 	{
 		Anim->Ride.bOn = false;
 	}
+}
+
+void ASpaceCharacter::CutView() const
+{
+	// What was gathered over the last frames shows another place: the smoothing is to begin anew, or it leaves a ghost of it standing.
+	static const bool bPrior = FParse::Param(FCommandLine::Get(), TEXT("PriorViewCut"));
+	const APlayerController* Sees = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (!bPrior && Sees && Sees->PlayerCameraManager) { Sees->PlayerCameraManager->SetGameCameraCutThisFrame(); }
 }
 
 void ASpaceCharacter::StandUpAboard(const FVector& ForwardCm)
@@ -2018,7 +2038,8 @@ void ASpaceCharacter::UpdatePlayerCamera(const float DeltaTime, const bool bSnap
 	// Stabilized 1P eye height anchored cleanly to post-movement capsule (zero head-bone walk/sprint bob).
 	const double CapsuleDeltaFromStandingCm = HalfHeightCm - static_cast<double>(StandingCapsuleHalfHeightCm);
 	double TargetEyeZCm = EyeAt.Z + CapsuleDeltaFromStandingCm;
-	double TargetEyeForwardCm = EyeAt.X;
+	double TargetEyeForwardCm = EyeAt.X, EyeFollow = 12.;
+	TOptional<FVector2D> OwnEyeCm; // bent over a load: where their own eyes are, forward and up
 	if (CapsuleDeltaFromStandingCm<-.25 && bMetaHumanBody && !bPlayerSmartClaimActive && !bPlayerCoverClaimActive
 		&& !TraversalController.IsActive() && !Courier && !Carried && !IsDown() && !Refreshment.bOut
 		&& Item==ESpaceItem::Hands && !IsSurveying() && SpacePlayerCrouch::Enabled())
@@ -2028,8 +2049,21 @@ void ASpaceCharacter::UpdatePlayerCamera(const float DeltaTime, const bool bSnap
 	}
 	if (Courier)
 	{
-		TargetEyeZCm -= 46.*Courier->Motion().Bend;
-		TargetEyeForwardCm += 17.*Courier->Motion().Bend;
+		static const bool bPriorEye = FParse::Param(FCommandLine::Get(), TEXT("PriorHeadView"));
+		const auto& Act = Courier->Motion();
+		if (bMetaHumanBody && GetMesh() && !HeadRestCm.IsZero())
+		{
+			// (The body faces +Y in its own axes.)
+			const FVector Gone = GetMesh()->GetSocketTransform(FName(TEXT("head")), RTS_Component).GetLocation() - HeadRestCm;
+			const double Share = SpaceHeadView::WithHead(Act.Bend, wyvern::courier::IsRack(Courier->Step()) ? Act.Reach : 0.);
+			if (Share >= 1.) { OwnEyeCm = FVector2D(EyeAt.X + Gone.Y, EyeAt.Z + Gone.Z); }
+			if (!bPriorEye) { TargetEyeZCm += Gone.Z*Share; TargetEyeForwardCm += Gone.Y*Share; EyeFollow = SpaceHeadView::FollowPerSec; }
+		}
+		if (bPriorEye || !bMetaHumanBody || HeadRestCm.IsZero())
+		{
+			TargetEyeZCm -= 46.*Act.Bend;
+			TargetEyeForwardCm += 17.*Act.Bend;
+		}
 	}
 	if (bPlayerSmartClaimActive && BenchMove.Active())
 	{
@@ -2051,10 +2085,11 @@ void ASpaceCharacter::UpdatePlayerCamera(const float DeltaTime, const bool bSnap
 	}
 	else if (SafeDt > 0.0f)
 	{
-		SmoothedEyeLocalCm.X = FMath::FInterpTo(SmoothedEyeLocalCm.X, RawEyeLocal.X, static_cast<double>(SafeDt), 12.0);
-		SmoothedEyeLocalCm.Y = FMath::FInterpTo(SmoothedEyeLocalCm.Y, RawEyeLocal.Y, static_cast<double>(SafeDt), 12.0);
-		SmoothedEyeLocalCm.Z = FMath::FInterpTo(SmoothedEyeLocalCm.Z, RawEyeLocal.Z, static_cast<double>(SafeDt), 12.0);
+		SmoothedEyeLocalCm.X = FMath::FInterpTo(SmoothedEyeLocalCm.X, RawEyeLocal.X, static_cast<double>(SafeDt), EyeFollow);
+		SmoothedEyeLocalCm.Y = FMath::FInterpTo(SmoothedEyeLocalCm.Y, RawEyeLocal.Y, static_cast<double>(SafeDt), EyeFollow);
+		SmoothedEyeLocalCm.Z = FMath::FInterpTo(SmoothedEyeLocalCm.Z, RawEyeLocal.Z, static_cast<double>(SafeDt), EyeFollow);
 	}
+	if (OwnEyeCm && Courier) { Courier->EyeGapCm = FMath::Max(Courier->EyeGapCm, FVector2D::Distance(FVector2D(SmoothedEyeLocalCm.X, SmoothedEyeLocalCm.Z), *OwnEyeCm)); }
 	const double LandingDipCm = (LandRecoverySec > 0.0)
 		? (-3.2 * FMath::Sin(FMath::Clamp(LandRecoverySec / 0.30, 0.0, 1.0) * UE_PI))
 		: 0.0;
@@ -2186,6 +2221,11 @@ void ASpaceCharacter::UpdatePlayerCamera(const float DeltaTime, const bool bSnap
 
 	const float SmoothViewAlpha = FMath::SmoothStep(0.0f, 1.0f, ThirdPersonBlend01);
 	const FVector FinalCamPos = FMath::Lerp(CamPos1P, CamPos3P, static_cast<double>(SmoothViewAlpha));
+	if (bHeadDue && SpaceHeadView::MayChange(!bThirdPerson, FVector::Dist(FinalCamPos, CamPos1P), ThirdPersonBlend01))
+	{
+		SetPilotHeadHidden(!bThirdPerson);
+		if (!bThirdPerson) { CutView(); } // (it filled the picture the frame before)
+	}
 	const FRotator FinalCamRot = FQuat::Slerp(CamRot1P.Quaternion(), CamRot3P.Quaternion(), static_cast<double>(SmoothViewAlpha)).GetNormalized().Rotator();
 
 	// Smooth FOV blend (base FOV -> ADS -15 deg, sprint +6 deg).

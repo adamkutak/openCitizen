@@ -277,6 +277,7 @@ struct FRaiderAirRun
 	TWeakObjectPtr<ASpaceCrate> Portable;
 	double MaxJointCm = 0.;
 	double MaxDrawerCm = 0.;
+	double MaxEyeCm = 0.;
 	double GripTotalCm = 0.;
 	double StartingKg = 0.;
 	double WorstTiltDeg = 0.;
