@@ -3698,25 +3698,37 @@ static void CalmDye(FString Dress, FLinearColor& Shirt, FLinearColor& Vest)
 	Dress.RemoveFromStart(TEXT("MI_Orbital_"));
 	static const TCHAR* const Uniforms[] = {TEXT("watch_"), TEXT("guard"), TEXT("crew_"), TEXT("quay"), TEXT("pilot"), TEXT("officer")};
 	if (bPrior || Algo::AnyOf(Uniforms, [&Dress](const TCHAR* Cut) { return Dress.StartsWith(Cut); })) { return; }
-	// -ColdDye=<x>: how pure dark blue and green may be, to compare. In blue shade the picture's own curve deepens them once more.
-	static const float Cold = [] { float X = .52f; FParse::Value(FCommandLine::Get(), TEXT("ColdDye="), X); return FMath::Clamp(X, 0.f, 1.f); }();
+	constexpr float Cold = .52f; // how pure dark blue and green may be: in blue shade the picture's own curve deepens them once more
 	for (FLinearColor* Dye : {&Shirt, &Vest})
 	{
 		const float Y = FMath::Max(Dye->GetLuminance(), .001f), Most = Dye->GetMax(), Least = FMath::Min3(Dye->R, Dye->G, Dye->B);
 		const float Strong = (Most-Least)/FMath::Max(Most, .001f); // 0 grey, 1 pure
 		// (Warm cloth, sand, rust and ochre, is what the place is made of. The cold dyes are the loud ones.)
 		const bool bWarm = Dye->R >= Dye->B;
-		const float Pale = FMath::Clamp((Y-.10f)/.25f, 0.f, 1.f), May = bWarm ? FMath::Lerp(.90f, .48f, Pale) : FMath::Lerp(Cold, FMath::Min(.17f, Cold), Pale);
+		const float Pale = FMath::Clamp((Y-.10f)/.25f, 0.f, 1.f), May = bWarm ? FMath::Lerp(.90f, .48f, Pale) : FMath::Lerp(Cold, .17f, Pale);
 		if (Strong > May) { *Dye = FMath::Lerp(FLinearColor(Y, Y, Y, Dye->A), *Dye, May/Strong); }
 	}
 }
 
+static bool WideDyes()
+{
+	static const bool bWide = !FParse::Param(FCommandLine::Get(), TEXT("PriorDyes"));
+	return bWide;
+}
+
+/** The weave, the dirt and the picture's curve make a dye about twice as pure as it goes in: petrol came out turquoise, olive grass green and ochre mustard
+ *  (measured on a row of people in the sun). So it goes in greyer, green and blue most. */
+static FLinearColor Muted(const FLinearColor& Dye)
+{
+	const float Y = Dye.GetLuminance();
+	return FMath::Lerp(FLinearColor(Y, Y, Y, Dye.A), Dye, Dye.R > 1.1f*Dye.G ? .70f : .36f);
+}
+
 /** Side by side everybody stood in olive, grey green and brown: their own colours only tint the cloth of the outfit. Here a pair of dyes takes its place, light
- *  against dark, worn and calm. Coats and tunics of one cloth take one of the two. Trousers and overalls keep theirs. -WideDyes, off until it has been compared. */
+ *  against dark, worn and calm. Coats and tunics of one cloth take one of the two. Trousers and overalls keep theirs. -PriorDyes: none of it. */
 static void WideDye(FString Dress, const FSpaceMetaHumanAppearanceSpec& Spec, const bool bOneCloth, FLinearColor& Shirt, FLinearColor& Vest)
 {
-	static const bool bWide = FParse::Param(FCommandLine::Get(), TEXT("WideDyes"));
-	if (!bWide) { return; }
+	if (!WideDyes()) { return; }
 	Dress.RemoveFromStart(TEXT("MI_Orbital_"));
 	static const TCHAR* const Cuts[] = {TEXT("rigger_"), TEXT("drifter_"), TEXT("broker_"), TEXT("hand_"), TEXT("tunic_"), TEXT("tabard_")};
 	if (!Algo::AnyOf(Cuts, [&Dress](const TCHAR* Cut) { return Dress.StartsWith(Cut); })) { return; }
@@ -3736,7 +3748,7 @@ static void WideDye(FString Dress, const FSpaceMetaHumanAppearanceSpec& Spec, co
 		{FColor(0x93, 0xa4, 0xae), FColor(0x60, 0x45, 0x34)}};	// faded sky, brown
 	const uint32 Roll = MixAppearanceHash(static_cast<uint32>(Spec.Seed) ^ 0x510E527Fu);
 	const auto& Pair = Pairs[Roll % static_cast<uint32>(UE_ARRAY_COUNT(Pairs))];
-	const auto Aged = [Roll](const FColor& Dye, const int32 Shift, const float Alpha) { FLinearColor Out = FLinearColor(Dye)*FMath::Lerp(.84f, 1.12f, float((Roll >> Shift) & 255u)/255.f); Out.A = Alpha; return Out; };
+	const auto Aged = [Roll](const FColor& Dye, const int32 Shift, const float Alpha) { FLinearColor Out = Muted(FLinearColor(Dye))*FMath::Lerp(.84f, 1.12f, float((Roll >> Shift) & 255u)/255.f); Out.A = Alpha; return Out; };
 	Shirt = Aged(Pair[bOneCloth && (Roll >> 24 & 1u) ? 1 : 0], 8, Shirt.A);
 	Vest = bOneCloth ? Shirt : Aged(Pair[1], 16, Vest.A);
 }
@@ -3771,12 +3783,14 @@ static void ShirtOffSkin(FString Dress, const FSpaceMetaHumanAppearanceSpec& Spe
 	static const FColor Dyes[] = {FColor(0xd6, 0xd0, 0xc3), FColor(0xb6, 0xbc, 0xba), FColor(0x94, 0xa7, 0xb2), FColor(0x5a, 0x6c, 0x80), FColor(0xa3, 0xb3, 0xab),
 		FColor(0x3f, 0x4a, 0x64), FColor(0x36, 0x59, 0x5c), FColor(0x55, 0x61, 0x3f), FColor(0x38, 0x52, 0x3f)};
 	constexpr int32 Count = static_cast<uint32>(UE_ARRAY_COUNT(Dyes));
+	// (This comes after CalmDye, and faded sky and sea grey came out mint again.)
+	const bool bMuted = WideDyes();
 	const uint32 Own = MixAppearanceHash(static_cast<uint32>(Spec.Seed) ^ 0x51ED270Bu);
 	for (const bool bMindVest : {!bOneCloth, false})
 	{
 		for (int32 I = 0; I < Count; ++I)
 		{
-			const FLinearColor Dye = FLinearColor::FromSRGBColor(Dyes[(Own+I)%Count]) * (.90f+.16f*static_cast<float>((Own>>8)%100u)/100.f);
+			const FLinearColor Plain = FLinearColor::FromSRGBColor(Dyes[(Own+I)%Count]), Dye = (bMuted ? Muted(Plain) : Plain) * (.90f+.16f*static_cast<float>((Own>>8)%100u)/100.f);
 			const FVector3f Seen = Lab(Woven(Dye));
 			if (FVector3f::Dist(Seen, Skin) < Apart || (bMindVest && FVector3f::Dist(Seen, Outer) < OffVest)) { continue; }
 			Shirt = FLinearColor(Dye.R, Dye.G, Dye.B, 1.f);
