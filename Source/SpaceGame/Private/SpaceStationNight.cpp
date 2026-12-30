@@ -208,8 +208,9 @@ namespace
 
 void FSpaceStationNight::Tick(ASpaceSite& Site, const double Dt)
 {
-	static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("StationNight"));
-	if (!bOn || Site.SiteName() != TEXT("station") || Site.IsHidden()) { return; }
+	static const bool bOn = !FParse::Param(FCommandLine::Get(), TEXT("PriorStationNight"));
+	// (Highport's own plan only: the lamps stand on its hulls. "station" is the plan from before.)
+	if (!bOn || Site.SiteName() != TEXT("orbit_highport") || Site.IsHidden()) { return; }
 	FLit* Lit = Stations.Find(&Site);
 	if (Lit && (Lit->WaitS -= Dt) > 0.) { return; }
 	if (!Lit)
