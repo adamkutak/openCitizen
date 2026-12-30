@@ -48,6 +48,7 @@ void ASpaceGameMode::TickRaiderCourierTest(const float DeltaSeconds)
 	const auto* Body=Walker->GetMesh();
 	const auto* Job=Walker->KitTransfer();
 	const auto Stage=Job ? Job->Step() : Task::Approach;
+	if (Job) { Run.MaxEyeCm=FMath::Max(Run.MaxEyeCm,Job->EyeGapCm); }
 	const double Part=Job && Seconds(Stage)>0. ? Job->Elapsed()/Seconds(Stage) : 0.;
 	const FVector PersonM=Ship->ToShipM(Walker->GetActorLocation());
 	if (!Rack || !Rack->Valid() || !Body || !Anim || !Box || !Box->IsPortableKit() || T>20.)
@@ -276,6 +277,7 @@ void ASpaceGameMode::TickRaiderCourierTest(const float DeltaSeconds)
 		{
 			Run.Check(bSecured && Error<.1 && !Box->Body()->IsSimulatingPhysics(),TEXT("same kit secured, no loose body"));
 			Run.Check(FMath::Abs(Run.StartingKg-Cabin->FreightKg())<.01,TEXT("bulk freight unchanged"));
+			Run.Check(Run.MaxEyeCm>0. && Run.MaxEyeCm<12.,FString::Printf(TEXT("the view stays with the bearer's own eyes, at most %.1f cm off"),Run.MaxEyeCm));
 			const double Average=Run.GripTotalCm/FMath::Max(1,Run.GripReadings);
 			Run.Check(Run.bSawGrip && Run.bSawBend && Run.bSawSocket && Run.GripReadings>20 && Average<4.7,
 				FString::Printf(TEXT("rail contact carry %d bend %d lock %d, %d frames mean %.2f cm peak %.2f cm"),

@@ -99,6 +99,8 @@ void FSpaceCourierTransfer::Finish(ASpaceCharacter& By,const bool bRestore)
 		Box->SetCarried(false);
 		Box->Body()->SetPhysicsLinearVelocity(By.GetVelocity());
 	}
+	UE_LOG(LogTemp,Display,TEXT("[eye] crate: at most %.0f cm from their own eyes"),Job->EyeGapCm);
+	if (Job->Pose.Bend>.1) { By.bEyeSpringInitialized=false; } // (the body stands up at once, so does the eye)
 	By.Carried=nullptr;
 	By.Courier.Reset();
 	if (USpaceAnimInstance* Anim=By.Animation()) { Anim->FieldKit={}; }
