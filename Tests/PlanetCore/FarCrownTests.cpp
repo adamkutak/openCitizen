@@ -28,9 +28,9 @@ struct Wood {
 #include "../../Tools/planet/far_crowns.hlsl"
 #pragma GCC diagnostic pop
 
-FFarCrowns ask(double x, double y, float viewU, float longer, float ragged, int around) {
+FFarCrowns ask(double x, double y, float viewU, float longer, float ragged, int around, float least = .26f) {
     FFarCrowns out; const double cx = std::floor(x), cy = std::floor(y);
-    out.Grow(Wood{x, y}, static_cast<int>(cx), static_cast<int>(cy), static_cast<float>(x - cx), static_cast<float>(y - cy), 7.6f, viewU, std::sqrt(1.0f - viewU * viewU), longer, ragged, around);
+    out.Grow(Wood{x, y}, static_cast<int>(cx), static_cast<int>(cy), static_cast<float>(x - cx), static_cast<float>(y - cy), 7.6f, viewU, std::sqrt(1.0f - viewU * viewU), longer, ragged, least, around);
     return out;
 }
 } // namespace
@@ -45,6 +45,22 @@ TEST(far_crowns_are_drawn_whole_across_their_cells) {
         ++asked; stands += one.high > 0.0f;
     }
     CHECK(stands > asked / 8 && stands < asked * 3 / 4);
+    // The wide crowns of a closed wood as well (-ClosedWoods), and they hide more of the ground.
+    int closed = 0;
+    for (int k = 0; k < 40000; ++k) {
+        const double x = 40.0 * std::fmod(k * 0.7548776662, 1.0), y = 40.0 * std::fmod(k * 0.5698402910, 1.0); const float view = static_cast<float>(std::fmod(k * 0.31, 1.0));
+        const float longer = k % 2 ? 1.6f : 1.0f, ragged = k % 3 ? 1.5f : 0.6f; const FFarCrowns one = ask(x, y, view, longer, ragged, 1, -.45f), two = ask(x, y, view, longer, ragged, 2, -.45f);
+        CHECK(one.high == two.high && one.shade == two.shade && one.lotA == two.lotA && one.outU == two.outU); closed += one.high > 0.0f;
+    }
+    CHECK(closed > stands * 5 / 4);
+    // And those of uneven size and outline.
+    int mixed = 0;
+    for (int k = 0; k < 40000; ++k) {
+        const double x = 40.0 * std::fmod(k * 0.7548776662, 1.0), y = 40.0 * std::fmod(k * 0.5698402910, 1.0); const float view = static_cast<float>(std::fmod(k * 0.31, 1.0));
+        const float longer = k % 2 ? 1.6f : 1.0f, ragged = k % 3 ? 1.5f : 0.6f; const FFarCrowns one = ask(x, y, view, longer, ragged, 1, -1.45f), two = ask(x, y, view, longer, ragged, 2, -1.45f);
+        CHECK(one.high == two.high && one.shade == two.shade && one.lotA == two.lotA && one.outU == two.outU); mixed += one.high > 0.0f;
+    }
+    CHECK(mixed > stands * 5 / 4);
     // And no step where one cell gives way to the next, nor where the wood itself changes at a stroke: a crown is its trunk's alone.
     float most = 0.0f;
     for (int k = 0; k < 40000; ++k) {

@@ -31,11 +31,12 @@ const MeadowPlantHabit& habitOf(MeadowPlant plant) {
 
 MeadowGround meadowGroundAt(const TerrainModel& terrain, const Vec3d& dir) {
     MeadowGround g;
-    if (!terrain.nature() || terrain.wildAt(dir) < 1.0) { return g; }
+    if (!terrain.nature() || terrain.lifeAt(dir) < 1.0) { return g; }
     const TerrainSample s = terrain.sampleAt(dir, 0.0);
     if (s.underWater() || heightAboveWaterM(s) < 0.25) { return g; }
     const double slope = terrain.slopeDegAt(dir, 6.0);
-    const NatureSample land = terrain.natureAt(dir, 0.0);
+    NatureSample land = terrain.natureAt(dir, 0.0);
+    land.flow = terrain.flowAt(dir, s);
     const Landform form = terrain.landformAt(dir, 2.0);
     const Climate air = terrain.climateAt(dir, s.heightM);
     g.open = (1.0 - smoothstep(26.0, 40.0, slope)) * (1.0 - std::max(form.lava * lerpd(0.5, 1.0, form.fresh) * (1.0 - lavaSoil(terrain, form, air)), 0.8 * form.cinders)) * (1.0 - smoothstep(0.05, 0.40, form.pan));

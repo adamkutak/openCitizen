@@ -78,6 +78,134 @@ TEST(nature_leaves_built_ground_alone) {
     CHECK(after.wildAt(normalized(home * -1.0)) == 1.0);
 }
 
+TEST(life_goes_on_to_the_towns_and_moves_no_ground) {
+    NatureParams p = ardenNature();
+    TerrainModel before(makeEarthlikeParams(p.radiusM, p.seed));
+    const Vec3d home = normalized(Vec3d(0.3, 0.7, 0.2));
+    before.addSite(home, 440.0, 600.0);
+    TerrainModel after(before);
+    before.setNature(smallMap(p), p);
+    p.lifeToTowns = 1.0;
+    after.setNature(smallMap(p), p);
+    const Vec3d east = normalized(cross(Vec3d(0.0, 0.0, 1.0), home)), north = cross(home, east);
+    int older = 0;
+    for (int k = 0; k < 900; ++k) {
+        const double a = k * 2.399963, q = 40000.0 * std::sqrt(k / 900.0);
+        const Vec3d d = normalized(home + (east * std::cos(a) + north * std::sin(a)) * (q / p.radiusM));
+        for (const double fine : {0.0, 3.0, 200.0}) { CHECK(same(before.sampleAt(d, fine), after.sampleAt(d, fine))); }
+        CHECK(before.wildAt(d) == after.wildAt(d));
+        CHECK(before.lifeAt(d) == before.wildAt(d));
+        CHECK(after.lifeAt(d) >= after.wildAt(d));
+        if (q > 1100.0) { CHECK(after.lifeAt(d) == 1.0); older += after.wildAt(d) < 1.0; }
+        if (q < 430.0) { CHECK(after.lifeAt(d) == 0.0); }
+        // (its own ground ends at 680 m; sixty metres on stands no tree, and the strip ends after as much again)
+        if (q > 700.0 && q < 738.0) { CHECK(forestCoverAt(after, d, after.sampleAt(d, 6.0), after.slopeDegAt(d, 6.0)) == 0.0); }
+        CHECK((after.woodsClearOfTownAt(d) == 1.0) == (q > 799.0) || std::fabs(q - 800.0) < 2.0);
+    }
+    CHECK(older > 50);
+}
+
+TEST(fields_lie_open_round_an_outpost) {
+    NatureParams p = ardenNature();
+    TerrainModel woods(makeEarthlikeParams(p.radiusM, p.seed));
+    const Vec3d home = normalized(Vec3d(0.6, -0.5, 0.45)), pad = normalized(Vec3d(0.6, -0.5, 0.46));
+    woods.addSite(home, 135.0, 85.0);
+    woods.addSite(pad, 30.0, 28.0);
+    TerrainModel fields(woods);
+    p.lifeToTowns = 1.0;
+    woods.setNature(smallMap(p), p);
+    p.townFields = 500.0;
+    fields.setNature(smallMap(p), p);
+    const Vec3d east = normalized(cross(Vec3d(0.0, 0.0, 1.0), home)), north = cross(home, east);
+    int bare = 0, groves = 0, all = 0, hedges = 0;
+    for (int k = 0; k < 4000; ++k) {
+        const double a = k * 2.399963, q = 1400.0 * std::sqrt(k / 4000.0);
+        const Vec3d d = normalized(home + (east * std::cos(a) + north * std::sin(a)) * (q / p.radiusM));
+        const double before = woods.woodsClearOfTownAt(d), now = fields.woodsClearOfTownAt(d);
+        CHECK(now >= 0.0 && now <= before);
+        CHECK(same(woods.sampleAt(d, 3.0), fields.sampleAt(d, 3.0)));
+        if (q > 169.0 + 2.0 * 500.0) { CHECK(now == before); }
+        if (q > 300.0 && q < 500.0) { ++all; bare += now < 0.05; groves += now > 0.5; }
+        // Single trees and hedges: only in the fields, none at the houses or on the way in.
+        const double tree = fields.fieldTreesAt(d);
+        CHECK(woods.fieldTreesAt(d) == 0.0 && tree >= 0.0 && tree < 0.5);
+        if (q < 288.0 || q > 169.0 + 2.0 * 500.0) { CHECK(tree == 0.0); }
+        hedges += tree > 0.2;
+    }
+    CHECK(bare > 0.6 * all);
+    CHECK(groves > 0);
+    CHECK(hedges > 0);
+}
+
+TEST(dry_country_round_a_town_keeps_its_woods) {
+    NatureParams p = ardenNature();
+    const double r = p.radiusM;
+    p.lifeToTowns = 1.0;
+    // Three dry and mild places, such as Port Meridian's coast; elsewhere the rule has nothing to do.
+    TerrainModel world(makeEarthlikeParams(r, p.seed));
+    const auto rain = smallMap(p, false, 107);
+    world.setNature(rain, p);
+    int more = 0, places = 0;
+    for (int k = 0; k < 4000 && places < 3; ++k) {
+        const double up = 0.9 - 1.8 * (k + 0.5) / 4000.0, turn = k * 2.399963, side = std::sqrt(1.0 - up * up);
+        const Vec3d home(side * std::cos(turn), side * std::sin(turn), up);
+        const double high = world.sampleAt(home, 200.0).heightM;
+        const Climate here = world.climateAt(home, high);
+        if (high < 60.0 || high > 900.0 || here.moisture < 0.40 || here.moisture > 0.44 || here.temperatureC < 10.0 || here.temperatureC > 22.0) { continue; }
+        ++places;
+        TerrainModel thin(makeEarthlikeParams(r, p.seed));
+        thin.addSite(home, 440.0, 600.0);
+        TerrainModel kept(thin);
+        NatureParams q = p; q.townWoods = 1.0;
+        thin.setNature(rain, p); kept.setNature(rain, q);
+        const Vec3d east = normalized(cross(Vec3d(0.0, 0.0, 1.0), home)), north = cross(home, east);
+        for (int n = 0; n < 250; ++n) { // (round so small a place the older land ends after some kilometres)
+            const double a = n * 2.399963, away = 12000.0 * std::sqrt(n / 250.0);
+            const Vec3d d = normalized(home + (east * std::cos(a) + north * std::sin(a)) * (away / r));
+            const TerrainSample at = thin.sampleAt(d, 6.0);
+            CHECK(same(at, kept.sampleAt(d, 6.0)));
+            const double slope = thin.slopeDegAt(d, 6.0), few = forestCoverAt(thin, d, at, slope), many = forestCoverAt(kept, d, at, slope);
+            CHECK(many >= 0.0 && many <= 1.0);
+            if (thin.wildAt(d) >= 1.0) { CHECK(few == many); } // (the open country is not touched)
+            if (at.heightM > 110.0) { CHECK(many >= few - 1.0e-9); } // (no hill loses a tree)
+            if (few == 0.0 && away < 738.0) { CHECK(many == 0.0); } // (nor does one stand at the houses)
+            more += many > few + 0.05;
+        }
+    }
+    CHECK(places == 3);
+    CHECK(more > 50);
+}
+
+TEST(the_lie_of_the_land_opens_forest_country_and_moves_nothing) {
+    NatureParams p = ardenNature();
+    const double r = p.radiusM;
+    TerrainModel today(makeEarthlikeParams(r, p.seed));
+    const auto map = smallMap(p, true, 125); // (level country that rivers flood, all of it)
+    today.setNature(map, p);
+    TerrainModel country(today);
+    NatureParams q = p; q.woodCountry = 1.0;
+    country.setNature(map, q);
+    double before = 0.0, after = 0.0;
+    int land = 0, opened = 0;
+    for (int k = 0; k < 6000; ++k) {
+        const double up = 0.9 - 1.8 * (k + 0.5) / 6000.0, turn = k * 2.399963, side = std::sqrt(1.0 - up * up);
+        const Vec3d d(side * std::cos(turn), side * std::sin(turn), up);
+        const TerrainSample at = today.sampleAt(d, 6.0);
+        CHECK(same(at, country.sampleAt(d, 6.0)));
+        const WoodCountry none = woodCountryAt(today, d), here = woodCountryAt(country, d);
+        CHECK(none.open == 0.0 && none.needles == 0.0);
+        CHECK(here.open >= 0.0 && here.open <= 1.0 && here.needles >= -1.0 && here.needles <= 1.0);
+        if (at.heightM < 2.0 || at.underWater()) { continue; }
+        const double slope = today.slopeDegAt(d, 6.0), was = forestCoverAt(today, d, at, slope), is = forestCoverAt(country, d, at, slope);
+        CHECK(is <= was + 1.0e-9); // (it opens, and plants nothing where no wood was)
+        if (here.open == 0.0) { CHECK(is == was); }
+        before += was; after += is; ++land; opened += was > 0.5 && is < 0.1;
+    }
+    CHECK(land > 500);
+    CHECK(opened > 5);
+    CHECK(after > 0.1 * before); // (some of the wood stands even there)
+}
+
 TEST(nature_joins_without_a_step) {
     NatureParams p = kharisNature();
     TerrainModel t(makeDesertParams(p.radiusM, p.seed));
@@ -394,6 +522,79 @@ TEST(hills_leave_settlements_and_waters_alone) {
     }
 }
 
+// The real land: what is built round Arden's first settlements and every water there, with the carved hills (start_hills.bin) and without.
+TEST(start_hills_leave_built_ground_and_water_to_the_last_bit) {
+    TerrainParams p = makeEarthlikeParams(kArdenRadiusM, 42);
+    const std::string folder = "Content/Terrain/Stamps/arden/";
+    const auto map = std::make_shared<NatureMap>();
+    if (p.radiusM < 9.0e5 || !map->load(folder + natureFile("arden")) || !map->fits(p.radiusM) || !map->hills()) { std::printf("    start hills: NOT CHECKED, the full size world's map or its hills are not here\n"); return; }
+    auto bank = std::make_shared<StampBank>(); bank->loadManifest(folder + "arden_stamps_manifest.json"); p.stampBank = bank;
+    TerrainModel flat(p), hilly(p); NatureParams n; CHECK(natureOf("arden", n)); n.nearHills = 0.0; flat.setNature(map, n); n.nearHills = 1.0; hilly.setNature(map, n);
+    const double R = p.radiusM;
+    // Every settlement the hills come near: Valehaven, Port Meridian with its four outer landing places, the station west of them.
+    const struct { double x, y, z, reachM; } built[] = {{0.878007101789, 0.071852479180, -0.473223784741, 241.0}, {0.859462549378, 0.051983443007, -0.508548766462, 5225.0}, {0.883506179669, 0.037737030753, -0.466896934019, 187.0}};
+    int same = 0, other = 0;
+    for (const auto& b : built) {
+        const Vec3d at = normalized(Vec3d(b.x, b.y, b.z)), east = normalized(cross(Vec3d(0.0, 0.0, 1.0), at)), north = cross(at, east);
+        const int many = b.reachM > 3000.0 ? 5000 : 800;
+        for (int k = 0; k < many; ++k) {
+            const double out = (b.reachM + 200.0) * std::sqrt((k + 0.5) / many), turn = k * 2.399963;
+            const Vec3d d = normalized(at * R + (east * std::cos(turn) + north * std::sin(turn)) * out);
+            (flat.heightAt(d) == hilly.heightAt(d) ? same : other)++;
+        }
+    }
+    CHECK(other == 0);
+    // Rivers, lakes and pools: just as high and over the same ground, so the rivers run downhill as they did.
+    const Vec3d mid = normalized(Vec3d(0.878127888489217, 0.070357353223027, -0.473224317110733)), east = normalized(cross(Vec3d(0.0, 0.0, 1.0), mid)), north = cross(mid, east);
+    int wet = 0, moved = 0, dry = 0, lower = 0, hills = 0; double most = 0.0;
+    for (int j = 0; j < 220; ++j) { for (int i = 0; i < 220; ++i) {
+        const Vec3d d = normalized(mid * R + east * ((i - 109.5) * 500.0) + north * ((j - 109.5) * 500.0));
+        const TerrainSample was = flat.sampleAt(d), now = hilly.sampleAt(d);
+        if (was.underWater()) { ++wet; moved += now.waterHeightM != was.waterHeightM || now.heightM != was.heightM; dry += !now.underWater(); }
+        lower += now.heightM < was.heightM; hills += now.heightM > was.heightM + 5.0; most = std::max(most, now.heightM - was.heightM);
+    } }
+    std::printf("    start hills: %d of %d built points the same; %d points in water, %d moved, %d dry; %d of 48400 points over 5 m higher, %.0f m at most\n", same, same + other, wet, moved, dry, hills, most);
+    CHECK(wet > 100); CHECK(moved == 0); CHECK(dry == 0); CHECK(lower == 0); CHECK(hills > 8000);
+}
+
+// The relief laid on the slopes of the older land round settlements (NatureParams::nearRelief) leaves everything built, every water, level meadows and the open country to the last bit, and floods nothing.
+TEST(near_relief_leaves_built_ground_and_water_to_the_last_bit) {
+    TerrainParams p = makeEarthlikeParams(kArdenRadiusM, 42);
+    const std::string folder = "Content/Terrain/Stamps/arden/";
+    const auto map = std::make_shared<NatureMap>();
+    if (p.radiusM < 9.0e5 || !map->load(folder + natureFile("arden")) || !map->fits(p.radiusM) || !map->hills()) { std::printf("    near relief: NOT CHECKED, the full size world's map or its hills are not here\n"); return; }
+    auto bank = std::make_shared<StampBank>(); bank->loadManifest(folder + "arden_stamps_manifest.json"); p.stampBank = bank;
+    TerrainModel smooth(p), rough(p); NatureParams n; CHECK(natureOf("arden", n)); n.nearHills = 1.0; n.nearRelief = 0.0; smooth.setNature(map, n); n.nearRelief = 0.6; rough.setNature(map, n);
+    const double R = p.radiusM;
+    const struct { double x, y, z, reachM; } built[] = {{0.878007101789, 0.071852479180, -0.473223784741, 241.0}, {0.859462549378, 0.051983443007, -0.508548766462, 5225.0}, {0.883506179669, 0.037737030753, -0.466896934019, 187.0}};
+    int other = 0, open = 0;
+    for (const auto& b : built) {
+        const Vec3d at = normalized(Vec3d(b.x, b.y, b.z)), east = normalized(cross(Vec3d(0.0, 0.0, 1.0), at)), north = cross(at, east);
+        for (int k = 0; k < 2000; ++k) {
+            const double out = (b.reachM + 200.0) * std::sqrt((k + 0.5) / 2000.0), turn = k * 2.399963;
+            const Vec3d d = normalized(at * R + (east * std::cos(turn) + north * std::sin(turn)) * out);
+            other += smooth.heightAt(d) != rough.heightAt(d);
+        }
+    }
+    for (int k = 0; k < 4000; ++k) {
+        const double z = 1.0 - (k + 0.5) / 2000.0, turn = k * 2.399963, s = std::sqrt(1.0 - z * z);
+        const Vec3d d(s * std::cos(turn), s * std::sin(turn), z);
+        if (smooth.wildAt(d) >= 1.0) { open += smooth.heightAt(d) != rough.heightAt(d); }
+    }
+    const Vec3d mid = normalized(Vec3d(0.878127888489217, 0.070357353223027, -0.473224317110733)), east = normalized(cross(Vec3d(0.0, 0.0, 1.0), mid)), north = cross(mid, east);
+    int wet = 0, moved = 0, flooded = 0, shaped = 0, level = 0, bent = 0; double least = 0.0, most = 0.0;
+    for (int j = 0; j < 160; ++j) { for (int i = 0; i < 160; ++i) {
+        const Vec3d d = normalized(mid * R + east * ((i - 79.5) * 690.0) + north * ((j - 79.5) * 690.0));
+        const TerrainSample was = smooth.sampleAt(d), now = rough.sampleAt(d);
+        if (was.underWater()) { ++wet; moved += now.waterHeightM != was.waterHeightM || now.heightM != was.heightM; continue; }
+        flooded += now.underWater();
+        const double by = now.heightM - was.heightM; shaped += std::fabs(by) > 0.5; least = std::min(least, by); most = std::max(most, by);
+        if (smooth.wildAt(d) <= 0.0 && length(rough.nearRiseAt(d)) < 0.045) { ++level; bent += by != 0.0; }
+    } }
+    std::printf("    near relief: %d built points moved, %d of the open country; %d in water, %d moved, %d flooded; %d of %d level ones moved; %d of 25600 shaped by over half a metre, %.0f to %.0f m\n", other, open, wet, moved, flooded, bent, level, shaped, least, most);
+    CHECK(other == 0); CHECK(open == 0); CHECK(wet > 100); CHECK(moved == 0); CHECK(flooded == 0); CHECK(level > 100); CHECK(bent == 0); CHECK(shaped > 4000);
+}
+
 TEST(outcrops_stand_in_their_band_and_no_tree_in_them) {
     const NatureParams p = ardenNature();
     TerrainModel t(makeEarthlikeParams(p.radiusM, p.seed));
@@ -667,4 +868,98 @@ TEST(thicker_turf_fills_the_lean_patches_and_leaves_the_woods_floor) {
     CHECK(asked[0][2] > asked[0][1] * 1.05); CHECK(asked[0][2] < asked[0][1] * 1.9); // never more than where the turf is already full
     CHECK(asked[1][2] == asked[1][1]);
     std::printf("    turf: %.0f tufts a page, %.0f thicker, %.0f with the lean patches filled\n", asked[0][0], asked[0][1], asked[0][2]);
+}
+
+TEST(whole_borders_meet_the_finer_tiles) {
+    // A tile's border takes along what the finer tile beside it has there; its land is still one closed sheet over the same square, and the plain grid under it is untouched.
+    // In both forms the game draws: the plain one, and a steep tile with a middle finer than its edge. (With the real stamps: Tools/planet_lab/more/borders.cpp.)
+    const NatureParams q = ardenNature(); const TerrainParams p = makeEarthlikeParams(q.radiusM, q.seed); const auto map = smallMap(q);
+    for (const int n : {32, 64}) {
+        double wall[2] = {}; int dense = 0; const size_t grid = static_cast<size_t>(n + 1); const int part = 128 / n;
+        const auto form = [n] { ChunkMeshParams m; m.resolution = n; m.strataEdge = n == 32 ? 0 : 32; return m; };
+        for (int k = 0; k < 2; ++k) {
+            TerrainModel t(p); NatureParams how = q; how.wholeBorders = 2 * k; t.setNature(map, how);
+            const int level = levelForEdgeLength(p.radiusM, 1500.0);
+            for (int place = 0; place < 12; ++place) {
+                const NodeId node = nodeContaining(normalized(Vec3d(std::cos(place * 2.4), std::sin(place * 2.4), -0.8 + place * 0.14)), level);
+                ChunkMesh m; buildChunkMesh(t, node, form(), m);
+                std::vector<double> side(129);
+                for (int e = 0; e <= 128; ++e) { const int a = std::min(e / part, n - 1); side[static_cast<size_t>(e)] = m.heights[static_cast<size_t>(a)] + (static_cast<double>(e) / part - a) * (m.heights[static_cast<size_t>(a + 1)] - m.heights[static_cast<size_t>(a)]); }
+                if (!m.places.empty()) {
+                    ++dense; CHECK(k == 1); CHECK(m.surfaceVertexCount == grid * grid); CHECK(m.surfaceIndexCount == static_cast<uint32_t>(n * n * 6));
+                    CHECK(m.places.size() == m.positions.size() - m.surfaceVertexCount); CHECK(m.masks.size() == m.positions.size()); CHECK(m.heights.size() == m.positions.size());
+                    for (size_t v = 0; v < m.places.size(); ++v) { const double at = m.places[v].column * part; if (m.places[v].side < 0 && m.places[v].row == 0.0f && std::fabs(at - std::round(at)) < 1.0e-3) { side[static_cast<size_t>(std::lround(at))] = m.heights[m.surfaceVertexCount + v]; } }
+                    const Vec3d up = nodeCenterDirection(node); double plane = 0.0, land = 0.0; bool faces = true;
+                    const auto area = [&](const std::vector<uint32_t>& of, size_t i) { const Vec3d a = toDouble(m.positions[of[i]]), b = toDouble(m.positions[of[i + 1]]), c = toDouble(m.positions[of[i + 2]]); return 0.5 * dot(cross(b - a, c - a), up); };
+                    for (size_t i = 0; i < m.surfaceIndexCount; i += 3) { plane += area(m.indices, i); }
+                    const size_t sheet = m.land.size() - (m.indices.size() - m.surfaceIndexCount);
+                    for (size_t i = 0; i < sheet; i += 3) { const double a = area(m.land, i); land += a; faces = faces && a > -0.5; }
+                    CHECK(std::fabs(land / plane - 1.0) < 0.002); CHECK(faces);
+                    for (const uint32_t i : m.land) { CHECK(i < m.positions.size()); }
+                }
+                for (int half = 0; half < 2; ++half) {
+                    NodeId fine = node; ++fine.level; fine.x = node.x * 2 + static_cast<uint32_t>(half); fine.y = node.y * 2;
+                    ChunkMeshParams bare = form(); bare.heightsOnly = true; ChunkMesh f; buildChunkMesh(t, fine, bare, f);
+                    for (int e = 0; e <= n; e += n / 32) { wall[k] = std::max(wall[k], std::fabs(static_cast<double>(f.heights[static_cast<size_t>(e)]) - side[static_cast<size_t>(half * 64 + e * 64 / n)])); }
+                }
+            }
+        }
+        std::printf("    %d pieces: worst step beside a tile half as large: %.1f m, with whole borders %.1f m (%d tiles)\n", n, wall[0], wall[1], dense);
+        CHECK(dense > 4); CHECK(wall[1] < 0.5 * wall[0]);
+    }
+}
+
+TEST(the_land_as_a_tile_shows_it) {
+    // What the woods ask before they are shown is what the tile's mesh has: plain, with a finer middle, and between its points.
+    const NatureParams q = ardenNature(); const TerrainParams p = makeEarthlikeParams(q.radiusM, q.seed); const auto map = smallMap(q);
+    TerrainModel t(p); t.setNature(map, q);
+    for (const int n : {32, 64}) {
+        std::vector<double> off;
+        for (int place = 0; place < 8; ++place) {
+            const NodeId node = nodeContaining(normalized(Vec3d(std::cos(place * 2.4), std::sin(place * 2.4), -0.8 + place * 0.2)), levelForEdgeLength(p.radiusM, 1500.0));
+            ChunkMeshParams plan; plan.resolution = n; plan.strataEdge = n == 32 ? 0 : 32; ChunkMesh m; buildChunkMesh(t, node, plan, m);
+            const NodeBounds b = nodeBounds(node);
+            for (int k = 0; k < 40; ++k) {
+                const int i = 8 + k * 7 % (n - 16), j = 8 + k * 11 % (n - 16); const auto at = [&](int a, int c) { return static_cast<double>(m.heights[static_cast<size_t>((j + c) * (n + 1) + i + a)]); };
+                off.push_back(std::fabs(drawnLandM(t, node, plan, faceUvToDirection(node.face, b.u0 + b.size * (i + 0.5) / n, b.v0 + b.size * (j + 0.5) / n)) - 0.25 * (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1))));
+            }
+        }
+        std::sort(off.begin(), off.end());
+        std::printf("    %d pieces: half within %.2f m, nine tenths within %.2f m, worst %.1f m\n", n, off[off.size() / 2], off[off.size() * 9 / 10], off.back());
+        CHECK(off[off.size() / 2] < 0.05); CHECK(off[off.size() * 9 / 10] < 2.0);
+    }
+}
+
+TEST(far_cures_leave_a_settlements_tiles_alone) {
+    // -MidGrid and -WholeBorders reach the older land round a settlement too, but not one tile its own ground reaches, whatever its size, and nowhere a tile one stands on.
+    const NatureParams q = ardenNature(); const TerrainParams p = makeEarthlikeParams(q.radiusM, q.seed); const auto map = smallMap(q);
+    const Vec3d home = normalized(Vec3d(0.6, -0.5, 0.35));
+    TerrainModel was(p), is(p); was.addSite(home, 440.0, 600.0); is.addSite(home, 440.0, 600.0);
+    NatureParams how = q; how.midGrid = how.wholeBorders = 0.0; was.setNature(map, how); how.midGrid = how.wholeBorders = 1.0; is.setNature(map, how);
+    const int finest = levelForEdgeLength(p.radiusM, 24.0); int alone = 0, cured = 0;
+    for (int level = levelForEdgeLength(p.radiusM, 5000.0); level <= finest; ++level) {
+        const NodeId node = nodeContaining(home, level); ChunkMeshParams a = strataLandscape(was, node), b = strataLandscape(is, node); a.heightsOnly = b.heightsOnly = true;
+        CHECK(a.resolution == b.resolution); ChunkMesh x, y; buildChunkMesh(was, node, a, x); buildChunkMesh(is, node, b, y); CHECK(x.heights == y.heights); ++alone;
+        for (const int by : {-9, 9}) {
+            NodeId off = node; off.x = static_cast<uint32_t>(std::max(0, static_cast<int>(node.x) + by * (1 << std::max(0, level - levelForEdgeLength(p.radiusM, 1500.0)))));
+            a = strataLandscape(was, off); b = strataLandscape(is, off); a.heightsOnly = b.heightsOnly = true; a.resolution = b.resolution = std::min(a.resolution, b.resolution); a.strataEdge = b.strataEdge = 0;
+            buildChunkMesh(was, off, a, x); buildChunkMesh(is, off, b, y);
+            if (nodeEdgeLengthM(off, p.radiusM) < 330.0 && is.wildAt(nodeCenterDirection(off)) < 1.0) { CHECK(x.heights == y.heights); }
+            cured += x.heights != y.heights;
+        }
+    }
+    // (wholeBorders 2 goes on to the small tiles of that older land: not to a settlement's own, not to the finest, and nowhere past the border itself.)
+    TerrainModel more(p); more.addSite(home, 440.0, 600.0); how.wholeBorders = 2.0; more.setNature(map, how); int small = 0;
+    for (int level = levelForEdgeLength(p.radiusM, 300.0); level <= finest; ++level) {
+        for (const int by : {0, 9, 40}) {
+            NodeId at = nodeContaining(home, level); at.x += static_cast<uint32_t>(by * (1 << std::max(0, level - levelForEdgeLength(p.radiusM, 300.0))));
+            ChunkMeshParams a; a.heightsOnly = true; ChunkMesh x, y; buildChunkMesh(is, at, a, x); buildChunkMesh(more, at, a, y);
+            if (more.wildAt(nodeCenterDirection(at)) > 0.0) { continue; }
+            if (by == 0 || level == finest) { CHECK(x.heights == y.heights); continue; }
+            for (int j = 1; j < a.resolution; ++j) { for (int i = 1; i < a.resolution; ++i) { const size_t v = static_cast<size_t>(j * (a.resolution + 1) + i); CHECK(x.heights[v] == y.heights[v]); } }
+            ++small;
+        }
+    }
+    std::printf("    %d tiles over the settlement as they were; %d of its surroundings cured, and %d small ones at their border alone\n", alone, cured, small);
+    CHECK(alone > 5); CHECK(cured > 0);
 }

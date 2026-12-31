@@ -5,6 +5,9 @@
 #include "PlanetTreeProfile.h"
 #include "TestHarness.h"
 
+#include <algorithm>
+#include <cmath>
+
 using namespace planet;
 
 namespace {
@@ -60,6 +63,26 @@ TEST(chunk_mesh_has_the_expected_layout) {
     buildChunkMesh(terrain, makeNode(0, 6, 20, 33), params, mesh);
     CHECK(mesh.positions.size() == side * side);
     CHECK(mesh.indices.size() == mesh.surfaceIndexCount);
+}
+
+// The streaming of a low flight ranks tiles by it: high rough land must count for more than the bottom of the sea, and the same tile always the same.
+TEST(land_error_is_larger_in_mountains_than_on_smooth_ground) {
+    const TerrainModel terrain = makeMeshTestTerrain();
+    double high = 0.0, low = 0.0;
+    int highs = 0, lows = 0;
+    for (int face = 0; face < 6; ++face) {
+        for (uint32_t i = 0; i < 64; ++i) {
+            const NodeId node = makeNode(face, 6, (i % 8) * 8 + 3, (i / 8) * 8 + 5);
+            const double error = landError(terrain, node);
+            CHECK(std::isfinite(error) && error >= 0.0 && error < 1.0);
+            CHECK(error == landError(terrain, node));
+            const double mountain = terrain.sampleAt(nodeCenterDirection(node), 20.0).mountain;
+            if (mountain > 0.5) { high += error; ++highs; }
+            else if (mountain < 0.05) { low += error; ++lows; }
+        }
+    }
+    CHECK(highs > 5 && lows > 5);
+    CHECK(high / std::max(1, highs) > 1.5 * low / std::max(1, lows));
 }
 
 TEST(chunk_mesh_faces_outward_on_every_face) {

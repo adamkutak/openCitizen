@@ -180,7 +180,7 @@ MeadowSite meadowSiteAt(const TerrainModel& terrain, const BiomeRegistry* biomes
     static const ScatterLayer low = meadowLayer(10), middle = meadowLayer(11), high = meadowLayer(12);
     // Turf holds on the flank of a hummock and on a bank as steep as earth will lie: by the slope of the open meadow, which thins it from 23 degrees and
     // ends it at 38, the painted grass of every little mound stood without a blade.
-    const double wild = terrain.nature() && terrain.params().living ? terrain.wildAt(unitDir) : 0.;
+    const double wild = terrain.nature() && terrain.params().living ? terrain.lifeAt(unitDir) : 0.;
     const bool banks = wild > 0. && terrain.nature()->bumps > 0.;
     const double steepDeg = slopeDeg, holds = banks ? lerpd(1., 38. / 54., wild) : 1.;
     slopeDeg *= holds;
@@ -199,7 +199,7 @@ MeadowSite meadowSiteAt(const TerrainModel& terrain, const BiomeRegistry* biomes
     double wildGrass = 0., wildTall = 0., fresh = 0.;
     if (wild > 0.) {
         const Climate air = terrain.climateAt(unitDir, sample.heightM);
-        const Flora f = wildFlora(terrain, unitDir, sample, steepDeg, air, terrain.natureAt(unitDir, 0.).flow, fineM);
+        const Flora f = wildFlora(terrain, unitDir, sample, steepDeg, air, terrain.flowAt(unitDir, sample), fineM);
         wildGrass = f.grass() * (1. - smoothstep(banks ? .80 : .55, banks ? 1.35 : .95, std::tan(std::min(steepDeg, 60.) * kPi / 180.)));
         wildTall = f.grass() > 0. ? saturate(f.tall() / f.grass()) : 0.;
         if (terrain.nature()->tallMeadow > 0. && f.grass() > 0.) wildTall = mosaicTall(terrain, unitDir, sample, f.rise, wildTall, air.moisture, fineM);
@@ -470,7 +470,7 @@ void scatterWoodFloor(const TerrainModel& terrain, const NodeId& node, WoodPlant
             light.full = terrain.nature()->fullFloor;
             if (light.wood <= 0.0 || light.trunkM < (isLying(plant) ? 0.25 : 0.55) || keep >= woodPlantShare(plant, light, air, 0.0, dir * r, terrain.params().seed)) { continue; }
             const TerrainSample s = terrain.sampleAt(dir);
-            if (s.underWater() || heightAboveWaterM(s) < 0.35 || terrain.wildAt(dir) < 1.0 || scatterDensityAt(terrain, rules, dir, s, terrain.slopeDegAt(dir, 2.0)) <= 0.0) { continue; }
+            if (s.underWater() || heightAboveWaterM(s) < 0.35 || terrain.lifeAt(dir) < 1.0 || scatterDensityAt(terrain, rules, dir, s, terrain.slopeDegAt(dir, 2.0)) <= 0.0) { continue; }
             // Its scale is its height in metres: many small ones, few tall, and none reaches its full height in the dark.
             const double grown = std::pow(size, plant == WoodPlant::Young ? 2.2 : 1.3) * lerpd(0.55, 1.0, smoothstep(0.10, 0.60, light.light));
             ScatterInstance one;
@@ -492,7 +492,7 @@ void scatterForestFloor(const TerrainModel& terrain, const NodeId& node, bool co
                         std::vector<ForestFloorItem>& out, bool stands) {
     if (terrain.params().terrainKind != EPlanetTerrainKind::Earthlike) return;
     const double r = terrain.radiusM();
-    const bool fallen = stands && terrain.wildAt(nodeCenterDirection(node)) >= 1.0;
+    const bool fallen = stands && terrain.lifeAt(nodeCenterDirection(node)) >= 1.0;
     const std::vector<Crown> crowns = fallen ? crownsOver(terrain,node) : std::vector<Crown>{};
     if (fallen && crowns.empty()) return;
     const uint32_t seed = terrain.params().seed;

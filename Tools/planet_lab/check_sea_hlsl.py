@@ -41,7 +41,7 @@ def whole(code, inputs, outs):
 
 to = Path(sys.argv[1])
 (to / "near.hlsl").write_text(whole(sea.sea_code(), NEAR + WAVES, [("BaseCol", "float3"), ("Rough", "float"), ("Opacity", "float"), ("Emissive", "float3"),
-                                                          ("Scatter", "float3"), ("Absorb", "float3"), ("Reflectivity", "float")]))
+                                                          ("Scatter", "float3"), ("Absorb", "float3"), ("Reflectivity", "float"), ("BodyPhase", "float"), ("BedLight", "float3")]))
 (to / "orbit.hlsl").write_text(whole(sea.orbit_code(), "", [("Rough", "float"), ("SurfaceNormal", "float3")]))
 shape = whole(sea.shape_code(), "float3 WindSea; float2 Drift; float Time, LavaOcean;" + WAVES, [])
 shape = shape.replace("return float4(c,);", "return float4(c,1.);")     # (as a pixel shader too: the same language)

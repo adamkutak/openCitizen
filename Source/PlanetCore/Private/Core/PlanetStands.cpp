@@ -21,7 +21,7 @@ struct Site {
     float loose = 0.0f, rock = 0.0f; // the chance of a tree outside the wood, before its edge or beside an outcrop; no room between the rocks themselves
     float fit[kWoods] = {};
     float heightM = 0.0f; // (of the ground; not read in between)
-    bool wet = false;     // under water
+    bool wet = false, shore = false; // under water; or so near it that a tree's own ground must be asked
 };
 
 // What the light does for each kind: at the margin of a wood, under a closed roof.
@@ -42,6 +42,9 @@ Site between(const Site& a, const Site& b, float t) {
     for (int k = 0; k < kWoods; ++k) { s.fit[k] = mix(a.fit[k], b.fit[k]); }
     return s;
 }
+
+// (seed: of the stands, 9100 past the world's)
+double gapNoise(const Vec3d& d, double radius, uint32_t seed) { return smoothstep(0.16, 0.34, gradientNoise3(d * (radius / 46.0), seed + 3u) + 0.35 * gradientNoise3(d * (radius / 17.0), seed + 4u)); }
 
 double lot(uint64_t& state) {
     state = mix64(state);
@@ -85,7 +88,7 @@ Habitat habitatAt(double warmC, double moisture, double slopeDeg, double bankM) 
 }
 
 bool standsRule(const TerrainModel& terrain, const Vec3d& dir) {
-    const double wild = terrain.wildAt(dir);
+    const double wild = terrain.lifeAt(dir);
     if (wild <= 0.0 || wild >= 1.0) { return wild > 0.0; }
     // (A lot that belongs to the place, so that whoever asks draws the same.)
     const double metres = terrain.radiusM() / 6.0;
@@ -134,9 +137,9 @@ void judgeSites(const TerrainModel& terrain, int level, StandSites& land) {
         for (int i = 0; i < wide; ++i) {
             const Vec3d d = dirOf(i, j);
             Site& s = sites[static_cast<size_t>(j * wide + i)];
-            s.wild = static_cast<float>(terrain.wildAt(d));
+            s.wild = static_cast<float>(terrain.lifeAt(d));
             const TerrainSample& at = samples[static_cast<size_t>(j * wide + i)];
-            s.heightM = static_cast<float>(at.heightM); s.wet = at.underWater();
+            s.heightM = static_cast<float>(at.heightM); s.wet = at.underWater(); s.shore = s.wet || heightAboveWaterM(at) < 2.0;
             if (s.wild <= 0.0f) { continue; }
             const auto g = [&](int a, int b) { return ground[static_cast<size_t>((j + b + 1) * (wide + 2) + i + a + 1)]; };
             const double slope = std::atan(std::hypot(g(1, 0) - g(-1, 0), g(0, 1) - g(0, -1)) / (2.0 * stepM)) * 180.0 / kPi;
@@ -154,12 +157,17 @@ void judgeSites(const TerrainModel& terrain, int level, StandSites& land) {
                     s.loose = std::max(s.loose, static_cast<float>(smoothstep(0.15, 0.6, band) * (1.0 - smoothstep(0.06, 0.15, off)) * (0.03 + 0.20 * thicket) * smoothstep(-1.0, -0.55, lean)));
                 }
             }
+            if (terrain.nature()->townFields > 0.0 && terrain.nature()->lifeToTowns > 0.0) { s.loose = std::max(s.loose, static_cast<float>(terrain.fieldTreesAt(d))); }
             s.loose *= static_cast<float>((1.0 - smoothstep(26.0, 36.0, slope)) * smoothstep(1.4, 4.0, at.heightM) * smoothstep(0.35, 1.3, heightAboveWaterM(at)));
             if (s.cover <= 0.0f && s.loose <= 0.0f) { continue; }
-            Habitat home = habitatAt(climate.temperatureC, climate.moisture, slope, at.bankM());
+            // (The woods kept round the settlements stand where the climate alone would be too dry for them, so the soil there holds water. Judged by the dry air
+            // they were stunted oaks and junipers that closed a third of the roof, where the ground from afar shows a whole wood.)
+            double moisture = climate.moisture;
+            if (terrain.nature()->townWoods > 0.0 && terrain.nature()->lifeToTowns > 0.0) { moisture = lerpd(moisture, std::max(moisture, 0.54), terrain.nature()->townWoods * (1.0 - terrain.wildAt(d)) * smoothstep(0.15, 0.55, static_cast<double>(s.cover))); }
+            Habitat home = habitatAt(climate.temperatureC, moisture, slope, at.bankM());
             if (ages > 0.0) {
                 // Between the cold and the warm needles and leaves share the land in patches, the very ones that are painted on it from afar (needleShare).
-                const double needles = needleShare(terrain, d, climate.temperatureC), wet = smoothstep(0.30, 0.52, climate.moisture);
+                const double needles = needleShare(terrain, d, climate.temperatureC), wet = smoothstep(0.30, 0.52, moisture);
                 double& spruce = home.fit[static_cast<int>(Wood::Spruce)];
                 spruce = lerpd(spruce, std::max(spruce, 0.9 * wet) * needles + 0.02 * wet, ages);
                 for (const Wood w : {Wood::Oak, Wood::Hornbeam, Wood::Hazel, Wood::Beech}) { home.fit[static_cast<int>(w)] *= lerpd(1.0, 1.0 - 0.93 * needles, ages); }
@@ -170,9 +178,8 @@ void judgeSites(const TerrainModel& terrain, int level, StandSites& land) {
                 const double luck = gradientNoise3(d * (radius / 520.0), seed + 11u + static_cast<uint32_t>(k)) + 0.6 * gradientNoise3(d * (radius / 150.0), seed + 21u + static_cast<uint32_t>(k));
                 s.fit[k] = static_cast<float>(home.fit[k] * std::exp(lerpd(3.4, 6.0, ages) * luck));
             }
-            const double storm = gradientNoise3(d * (radius / 430.0), seed + 1u) + 0.55 * gradientNoise3(d * (radius / 130.0), seed + 2u);
-            s.stand = static_cast<float>(smoothstep(-0.42, 0.40, storm));
-            s.gap = static_cast<float>(smoothstep(0.16, 0.34, gradientNoise3(d * (radius / 46.0), seed + 3u) + 0.35 * gradientNoise3(d * (radius / 17.0), seed + 4u)));
+            s.stand = static_cast<float>(standAgeAt(terrain, d));
+            s.gap = static_cast<float>(gapNoise(d, radius, seed));
         }
     }
 }
@@ -189,12 +196,23 @@ std::shared_ptr<const StandSites> standSites(const TerrainModel& terrain, const 
     return land;
 }
 
-void scatterStands(const TerrainModel& terrain, const NodeId& node, std::vector<StandTree>& out, const StandSites* given) {
+double standAgeAt(const TerrainModel& terrain, const Vec3d& unitDir) {
+    const double radius = terrain.radiusM(); const uint32_t seed = terrain.params().seed + 9100u;
+    const double storm = gradientNoise3(unitDir * (radius / 430.0), seed + 1u) + 0.55 * gradientNoise3(unitDir * (radius / 130.0), seed + 2u);
+    return smoothstep(-0.42, 0.40, storm);
+}
+
+StandGap standGapAt(const TerrainModel& terrain, const Vec3d& unitDir, double age) {
+    const double old = 0.72 * smoothstep(0.45, 0.8, age);
+    return old <= 0.0 ? StandGap{} : StandGap{old * gapNoise(unitDir, terrain.radiusM(), terrain.params().seed + 9100u), old * 0.20};
+}
+
+void scatterStands(const TerrainModel& terrain, const NodeId& node, std::vector<StandTree>& out, const StandSites* given, bool byNet) {
     if (!terrain.nature()) { return; }
     const double radius = terrain.radiusM(), edge = nodeEdgeLengthM(node, radius);
     const NodeBounds bounds = nodeBounds(node);
-    if (terrain.wildAt(nodeCenterDirection(node)) <= 0.0 && terrain.wildAt(faceUvToDirection(node.face, bounds.u0, bounds.v0)) <= 0.0
-        && terrain.wildAt(faceUvToDirection(node.face, bounds.u0 + bounds.size, bounds.v0 + bounds.size)) <= 0.0) { return; }
+    if (terrain.lifeAt(nodeCenterDirection(node)) <= 0.0 && terrain.lifeAt(faceUvToDirection(node.face, bounds.u0, bounds.v0)) <= 0.0
+        && terrain.lifeAt(faceUvToDirection(node.face, bounds.u0 + bounds.size, bounds.v0 + bounds.size)) <= 0.0) { return; }
     const uint32_t seed = terrain.params().seed + 9100u;
     const int across = latticeAcross(edge), rim = kRim;
     const double step = bounds.size / across, stepM = edge / across;
@@ -316,10 +334,22 @@ void scatterStands(const TerrainModel& terrain, const NodeId& node, std::vector<
         if (!t.stands || i < skirt || j < skirt || i >= skirt + stems || j >= skirt + stems) { continue; }
         const Vec3d d = dirOf(t.x / stepM, t.y / stepM);
         if (!standsRule(terrain, d)) { continue; }
-        const TerrainSample s = terrain.sampleAt(d);
-        if (s.underWater() || heightAboveWaterM(s) < 0.35) { continue; }
+        double footM = 0.0; bool read = false;
+        if (byNet && !t.fallen) {
+            const double fx = std::clamp(t.x / stepM + rim, 0.0, window - 1.001), fy = std::clamp(t.y / stepM + rim, 0.0, window - 1.001);
+            const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
+            const auto at = [&](int a, int b) -> const Site& { return sites[static_cast<size_t>((low + iy + b) * wide + left + ix + a)]; };
+            if (!at(0, 0).shore && !at(1, 0).shore && !at(0, 1).shore && !at(1, 1).shore) {
+                footM = lerpd(lerpd(at(0, 0).heightM, at(1, 0).heightM, fx - ix), lerpd(at(0, 1).heightM, at(1, 1).heightM, fx - ix), fy - iy); read = true;
+            }
+        }
+        if (!read) {
+            const TerrainSample s = terrain.sampleAt(d);
+            if (s.underWater() || heightAboveWaterM(s) < 0.35) { continue; }
+            footM = s.heightM;
+        }
         StandTree tree;
-        tree.at.position = d * (radius + s.heightM);
+        tree.at.position = d * (radius + footM);
         tree.at.up = toFloat(d);
         tree.at.yawRad = static_cast<float>(t.yaw * 2.0 * kPi);
         tree.at.variant = std::min(t.variant, 4095u);

@@ -22,6 +22,11 @@ struct WoodHabit {
 
 PLANET_API const WoodHabit& habitOf(Wood wood);
 
+// How old the wood is at a place, 0 thicket .. 1 old stand; and the share of the trees that a gap in an old stand is short of, with what that is on average for its age.
+PLANET_API double standAgeAt(const TerrainModel& terrain, const Vec3d& unitDir);
+struct StandGap { double here = 0.0, usual = 0.0; };
+PLANET_API StandGap standGapAt(const TerrainModel& terrain, const Vec3d& unitDir, double age);
+
 struct StandTree {
     ScatterInstance at;      // scale is 1: the height says how big it is
     Wood wood = Wood::Spruce;
@@ -51,7 +56,9 @@ constexpr double kStandNodeM = 200.0;
 // (those `shift` levels below it) judges it once and hands it on. The trees are the same either way.
 struct StandSites;
 PLANET_API std::shared_ptr<const StandSites> standSites(const TerrainModel& terrain, const NodeId& block, int shift);
-PLANET_API void scatterStands(const TerrainModel& terrain, const NodeId& node, std::vector<StandTree>& out, const StandSites* sites = nullptr);
+// (byNet: the same trees, their feet read from the net the place was judged on instead of asking the land once for every tree. Seen from half a mile that is the ground; near water and for
+// trunks that lie the land itself is asked. Two thirds of the work of a dense wood falls away.)
+PLANET_API void scatterStands(const TerrainModel& terrain, const NodeId& node, std::vector<StandTree>& out, const StandSites* sites = nullptr, bool byNet = false);
 
 // The same woods from afar: squares of merged crowns (Tools/planet/make_far_woods.py) instead of single trees, `pieces` to an edge of the block, each
 // judged at points + 1 places a side. Closed, open and empty squares are drawn so that together they cover as much ground as the trees do.

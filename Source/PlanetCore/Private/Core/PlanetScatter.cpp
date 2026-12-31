@@ -79,9 +79,22 @@ static double builtForestCover(const TerrainModel& terrain, const Vec3d& unitDir
 // Seen coarsely (fineM), patches too small to show give the share they cover instead of a speckle.
 double wildWoods(const TerrainModel& terrain, const Vec3d& dir, const TerrainSample& sample, double slopeDeg, const Climate& climate, double fineM, double* lean) {
     if (lean) { *lean = -1.0; }
+    // (Where the settlements stand on older land: no wood up to the houses, the pads and the way in to them.)
+    const double clear = terrain.nature()->lifeToTowns > 0.0 && terrain.wildAt(dir) < 1.0 ? terrain.woodsClearOfTownAt(dir) : 1.0;
+    if (clear <= 0.0) { return 0.0; }
     const double r = terrain.radiusM();
     const uint32_t seed = terrain.params().seed + 7300u;
-    const NatureSample land = terrain.natureAt(dir, 400.0);
+    NatureSample land = terrain.natureAt(dir, 400.0);
+    double beside = 0.35 * (1.0 - smoothstep(10.0, 155.0, sample.bankM()));
+    const double shares = terrain.nature()->farShares > 0.0 ? terrain.nature()->farShares * smoothstep(500.0, 1000.0, fineM) : 0.0;
+    double wet[9]; int asked = 0;
+    if (shares > 0.0) {
+        // (One texel of the map under the middle said for kilometres whether a stream runs here: round blots of wood in a row, from orbit.)
+        beside *= 1.0 - shares * (1.0 - std::min(1.0, 200.0 / fineM));
+        const Vec3d side = normalized(cross(std::fabs(dir.z) < 0.9 ? Vec3d(0.0, 0.0, 1.0) : Vec3d(1.0, 0.0, 0.0), dir)), ahead = cross(dir, side);
+        for (; asked < 9; ++asked) { wet[asked] = terrain.natureAt(normalized(dir + (side * (asked % 3 - 1.0) + ahead * (asked / 3 - 1.0)) * (fineM / (3.0 * r))), 400.0).flow; }
+        for (double& one : wet) { one = 0.75 * shares * (one - land.flow); }
+    }
     const double cold = climate.temperatureC;
     const double hardship = 1.0 - smoothstep(-1.5, 5.0, cold), heat = smoothstep(24.0, 34.0, cold);
     const double steep = std::tan(std::min(slopeDeg, 60.0) * kPi / 180.0);
@@ -89,8 +102,14 @@ double wildWoods(const TerrainModel& terrain, const Vec3d& dir, const TerrainSam
     const double shade = clampd(-3.0 * dot(land.uphill, pole), -1.0, 1.0); // (uphill away from the pole: the face looks at it)
     double site = 2.6 * (climate.moisture - 0.47) + 0.75 * (land.flow - 0.30) + 0.34 * shade + 0.25 * smoothstep(0.02, 0.12, land.rugged)
                 - 1.5 * hardship * hardship - 1.1 * hardship - 0.5 * heat * (1.0 - climate.moisture) - 0.55 * smoothstep(0.42, 0.72, steep)
-                + 0.35 * (1.0 - smoothstep(10.0, 155.0, sample.bankM()));
-    if (site < -0.75) { return 0.0; }
+                + beside;
+    // Round the settlements the dry coast was wooded country, and stays so: along the rivers and on the hills behind it. The plain by the sea lies open.
+    if (const double kept = terrain.nature()->townWoods * (terrain.nature()->lifeToTowns > 0.0 ? 1.0 - terrain.wildAt(dir) : 0.0); kept > 0.0) {
+        const double hills = std::max(smoothstep(0.015, 0.07, land.rugged), smoothstep(35.0, 110.0, sample.heightM)), valley = smoothstep(0.30, 0.62, land.flow);
+        const double plain = (1.0 - hills) * (1.0 - smoothstep(12.0, 45.0, sample.heightM)) * (1.0 - valley), dry = 1.0 - smoothstep(0.43, 0.462, climate.moisture);
+        site += kept * ((3.0 * std::max(0.0, 0.462 - climate.moisture) + dry * (0.18 * hills + 0.50 * valley)) * (1.0 - plain) - 0.30 * plain * dry);
+    }
+    if (site < -0.75 && shares <= 0.0) { return 0.0; }
     const Landform form = terrain.landformAt(dir, std::max(fineM, 30.0)); // (young lava has no soil for a tree)
     site -= 1.6 * form.lava * (0.35 + 0.65 * form.fresh) + 1.2 * form.cone;
     // Bend the ground a little before asking chance, larger patches bending the smaller ones.
@@ -108,8 +127,25 @@ double wildWoods(const TerrainModel& terrain, const Vec3d& dir, const TerrainSam
         much *= 0.80;
         wide *= 0.42;
     }
+    // Between four kilometres and the breadth of a climate the rules above have nothing to say, and from orbit one saw the two sizes they know. (Dry country gives some of its single copses; no wood grows thinner.)
+    if (const double woven = terrain.nature()->wovenWoods; woven > 0.0) {
+        const Vec3d q = dir + Vec3d(gradientNoise3(dir * (r / 61000.0), seed + 31u), gradientNoise3(dir * (r / 61000.0), seed + 32u), gradientNoise3(dir * (r / 61000.0), seed + 33u)) * (21000.0 / r)
+                            + Vec3d(gradientNoise3(dir * (r / 17000.0), seed + 34u), gradientNoise3(dir * (r / 17000.0), seed + 35u), gradientNoise3(dir * (r / 17000.0), seed + 36u)) * (6500.0 / r);
+        double size = 9100.0, part = 0.40, gain = 0.0; for (uint32_t i = 0; i < 4u; ++i) { const double s = seen(size); if (s > 0.0) { gain += s * part * gradientNoise3(q * (r / size), seed + 41u + i); } hidden += woven * part * part * (1.0 - s); size *= 2.13; part *= 1.10; }
+        chance += woven * (gain > 0.0 ? 1.35 * gain : gain * (1.0 - smoothstep(-0.30, 0.02, site))); // (good wooded country loses none of its wood to this)
+    }
     const double blur = 0.42 * std::sqrt(hidden);
-    double cover = smoothstep(-0.10 - blur, 0.16 + blur, site + 0.95 * chance);
+    double cover = smoothstep(-0.10 - blur, 0.16 + blur, site + 0.95 * chance), stays = 1.0 - smoothstep(29.0, kWildForestSlopeLimitDeg, slopeDeg);
+    if (const double far = terrain.nature()->farShares > 0.0 ? terrain.nature()->farShares * smoothstep(15.0, 70.0, fineM) : 0.0; far > 0.0) {
+        // Each share of the ground by its own slope and its own water, then the mean: wood on the valley floors and the gentler flanks, none on the walls between.
+        double inside[4], mean = 0.0; slopesInside(steep, land.rugged, fineM, inside);
+        const double given = site + 0.95 * chance + 0.55 * smoothstep(0.42, 0.72, steep); const int waters = asked > 0 ? 9 : 1;
+        for (const double slope : inside) {
+            const double holds = 1.0 - smoothstep(29.0, kWildForestSlopeLimitDeg, std::atan(slope) * 180.0 / kPi), at = given - 0.55 * smoothstep(0.42, 0.72, slope); if (holds <= 0.0) { continue; }
+            for (int k = 0; k < waters; ++k) { mean += holds * smoothstep(-0.10 - blur, 0.16 + blur, at + (asked > 0 ? wet[k] : 0.0)) / (4.0 * waters); }
+        }
+        cover = lerpd(cover, mean, far); stays = lerpd(stays, 1.0, far);
+    }
     if (lean) { *lean = site + 0.95 * chance; }
     // However good the ground, a wood has clearings, from a few trees' width to a kilometre: wind, fire and old age see to that.
     // (Without them the wettest country is one even roof to the horizon.)
@@ -121,13 +157,16 @@ double wildWoods(const TerrainModel& terrain, const Vec3d& dir, const TerrainSam
             lost += part * part * (1.0 - s); part *= 0.72; across *= 0.38;
         }
         const double soft = 0.05 + 0.3 * std::sqrt(lost);
-        cover *= 1.0 - lerpd(0.07, 0.82 * smoothstep(0.25 - soft, 0.25 + soft, fell), first);
+        // (Where the lie of the land leaves a country open its clearings are wider and more, and run into one another; the wood keeps its ragged edge.)
+        const double open = terrain.nature()->woodCountry > 0.0 ? woodCountryAt(terrain, dir, fineM).open : 0.0, from = 0.25 - 0.62 * open;
+        cover *= 1.0 - lerpd(lerpd(0.07, 0.80, std::pow(open, 1.2)), lerpd(0.82, 0.94, open) * smoothstep(from - soft, from + soft, fell), first);
     }
     // Rubble that still moves carries no trees, nor do raw crests.
     cover *= 1.0 - 0.85 * smoothstep(0.35, 0.75, static_cast<double>(sample.talusMask)) * smoothstep(0.30, 0.55, steep);
     cover *= 1.0 - 0.7 * smoothstep(0.62, 0.90, static_cast<double>(sample.wearMask)) * smoothstep(0.25, 0.55, steep);
-    cover *= 1.0 - smoothstep(29.0, kWildForestSlopeLimitDeg, slopeDeg);
-    return cover * smoothstep(1.4, 4.0, sample.heightM) * smoothstep(0.35, 1.3, heightAboveWaterM(sample));
+    cover *= stays;
+    if (lean && clear < 1.0) { *lean = std::min(*lean, lerpd(-1.0, *lean, clear)); }
+    return cover * clear * smoothstep(1.4, 4.0, sample.heightM) * smoothstep(0.35, 1.3, heightAboveWaterM(sample));
 }
 
 static double forestCover(const TerrainModel& terrain, const Vec3d& unitDir, const TerrainSample& sample,
@@ -140,7 +179,7 @@ static double forestCover(const TerrainModel& terrain, const Vec3d& unitDir, con
     if (sample.heightM < 1.2 || above < 0.3 || slopeDeg >= kWildForestSlopeLimitDeg) {
         return 0.0;
     }
-    const double wild = terrain.nature() ? terrain.wildAt(unitDir) : 0.0;
+    const double wild = terrain.nature() ? terrain.lifeAt(unitDir) : 0.0;
     if (wild > 0.0) {
         const Climate here = knownClimate ? *knownClimate : terrain.climateAt(unitDir, sample.heightM);
         const double woods = wildWoods(terrain, unitDir, sample, slopeDeg, here, fineM);
@@ -186,7 +225,15 @@ static double builtForestCover(const TerrainModel& terrain, const Vec3d& unitDir
     const double galleryWood = riverside * (0.46 + 0.34 * suited + 0.24 * localEdge) *
                                smoothstep(coldMinC, alpineWorld ? -5.0 : 5.0, climate.temperatureC);
     // Occasional picturesque small meadow copses / hedgerow groves dotting wide open valleys.
-    const double copse = suited * smoothstep(0.22, 0.41, gradientNoise3(unitDir * (r / 210.0), seed + 88u)) *
+    double ragged = 0.0; const double hillWood = terrain.hillWoodAt(unitDir, ragged);
+    double field = gradientNoise3(unitDir * (r / 210.0), seed + 88u);
+    // (One smooth noise cut at one height makes ovals. A copse runs along a hedge or a ditch, frays, has gaps and sends single trees ahead.)
+    if (ragged > 0.0) {
+        const Vec3d drawn = unitDir * (r / 330.0) + Vec3d(gradientNoise3(unitDir * (r / 260.0), seed + 101u), gradientNoise3(unitDir * (r / 260.0), seed + 102u), gradientNoise3(unitDir * (r / 260.0), seed + 103u)) * 0.55;
+        const double torn = 0.80 * gradientNoise3(drawn, seed + 88u) + 0.34 * gradientNoise3(unitDir * (r / 105.0), seed + 104u) + 0.28 * gradientNoise3(unitDir * (r / 44.0), seed + 105u) + 0.18 * gradientNoise3(unitDir * (r / 19.0), seed + 106u);
+        field = lerpd(field, torn, ragged);
+    }
+    const double copse = suited * smoothstep(0.22, 0.41, field) *
                          smoothstep(0.02, 0.27, gradientNoise3(unitDir * (r / 1550.0), seed + 92u)) * 0.88;
     // Trees also climb gently up moist Lidar hydraulic-flow ravines and swales.
     const double gullyForest =
@@ -195,6 +242,7 @@ static double builtForestCover(const TerrainModel& terrain, const Vec3d& unitDir
     double raw = provinceWood > galleryWood ? provinceWood : galleryWood;
     raw = raw > copse ? raw : copse;
     raw = raw > gullyForest ? raw : gullyForest;
+    raw = std::max(raw, 0.86 * suited * hillWood);
     double cover = smoothstep(0.28, 0.78, raw);
     // Trees hug valleys, riverbanks, and gentle lower aprons, staying completely off steep rocky
     // mountainsides, active scree aprons, and wind-scoured exposed rock crests.

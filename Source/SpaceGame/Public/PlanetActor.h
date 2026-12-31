@@ -194,6 +194,8 @@ public:
 	bool IsNearSettled(const planet::Vec3d& AtM, double WithinM, double EyeM) const;
 	/** Every cell of plants, stones and litter wanted within some metres of a place stands there. (The grass has its own pages.) */
 	bool IsNearPlanted(const planet::Vec3d& AtM, double WithinM) const;
+	/** What a player who arrives still waits for: land in view, and trees within some metres. Both true where neither is due (high up, no nature). */
+	void ArrivalState(const planet::Vec3d& EyeM, const FVector& Look, double WoodsM, bool& bLand, bool& bWoods) const;
 	// Of the ground around a place, the shares (0..1) that are still missing and that stand with a coarse mesh only.
 	void NearShares(const planet::Vec3d& AtM, double WithinM, double EyeM, double& Missing, double& Coarse) const;
 	// How long patches stood coarse until their fine mesh came, since the last call: how many, mean and longest in seconds.
@@ -279,6 +281,9 @@ public:
 
 	/** Finest quadtree level drawn; set from the planet's size in Configure. */
 	int32 MaxLevel = 12;
+
+	/** The level of tiles about 19 m wide: what is solid or waited for reaches as far whether finer ones lie under the feet or not. */
+	int32 FootLevel = 12;
 
 	/** How hard things fall at its surface, centimetres a second squared. */
 	double SurfaceGravityCm = 981.0;
@@ -381,6 +386,9 @@ private:
 		const planet::Vec3d& VelocityMps = {});
 	double SeenFromM = 0.; // how high the camera is above this world's ground
 	void PumpTerrainQueue(int32 MaxInFlightChunks = 4);
+	void PumpLand(int32 Hands);
+	void TakeBackLand();
+	static void RunLand(const TSharedPtr<FPlanetStream, ESPMode::ThreadSafe>& Shared);
 	void PromoteReadyTerrainChunks(bool bRetargeted = false);
 	void UpdateLayers(const planet::Vec3d& CameraPlanetM, double GroundHeightM);
 	void StepFarWoods(); // PlanetFarWoods.inl
@@ -392,6 +400,7 @@ private:
 	// component IDs stay on this thread. Worker jobs hold only snapshots.
 	void ResetFieldPages();
 	bool StreamField();
+	void EachFieldPage(TFunctionRef<void(uint64)> Tell) const; // (the pages of grass that stand, those where nothing grows too)
 	void FieldTerrainChanged(TConstArrayView<uint64> ChangedTiles);
 	void SetFieldParameters(UMaterialInstanceDynamic* Material);
 	void InvalidateFieldCut(const FBox& Bounds);
@@ -407,6 +416,13 @@ private:
 
 	bool PopulateSurveyGrass();
 	TOptional<planet::grass::Lens> GrassLens;
+
+	/** Test runs: where the view was a frame ago, and since when it has not jumped. */
+	planet::Vec3d FieldEyeM;
+	double FieldEyeSince = 0.;
+
+	/** Since when grass that is on has not come where one stands. */
+	double FieldMissingSince = 0.;
 	FIntPoint FieldPixels = FIntPoint::ZeroValue;
 	double SurveyGrassReadyAt = -1.;
 	bool bSurveyExtension = false;
@@ -451,6 +467,12 @@ private:
 	bool bLookingOut = false, bNewSight = false;
 	FVector PlannedLook = FVector::ForwardVector; // which way the camera looked when the order was made
 	double PlannedAt = 0., EyeSpeedMps = 0.;
+	planet::Vec3d EyeVelocityMps;
+	planet::Vec3d EyeWasM;       // where the eye was a picture ago, and when it last leapt (put down in a port after losing a ship): then the land has right of way (-FrameShare)
+	double LeptAt = -1.0e9;
+	/** Tree cells whose feet are read from the net (-FlightWoods), and those just made again, kept until the new ones are drawn. */
+	TSet<uint64> NetTrees;
+	TArray<TPair<uint64, TArray<TObjectPtr<UHierarchicalInstancedStaticMeshComponent>>>> LeavingTrees;
 	std::shared_ptr<const planet::TrackBed> CaravanTracks;
 	FVector CaravanCentreM = FVector::ZeroVector;
 	FVector CaravanForward = FVector::ZeroVector;
@@ -459,6 +481,7 @@ private:
 	TSet<uint64> PendingChunks;
 	TSet<uint64> DraftChunks;      // built with pictures of half the fineness
 	TSet<uint64> CoarseChunks;     // of those, the ones whose mesh is coarse too
+	TMap<uint64, float> LandErrors; // how far the land lies from each tile's mesh, against its width (planet::landError)
 	// Rocks of open slopes that arrive in sight come up out of the ground within seconds instead of standing there at once.
 	struct FRising { TWeakObjectPtr<USceneComponent> Rocks; FVector HomeCm; FVector UnderCm; double Since; };
 	TArray<FRising> Rising;
@@ -473,6 +496,13 @@ private:
 	TSet<uint64> SharpeningChunks; // the ones a worker is making finer now
 	void SharpenPatches(int32 Hands, bool bSeenOnly = false);
 	void TraceTerrainCoverage(const planet::Vec3d& Eye, double AltitudeM) const;
+public:
+	/** Adds to a file which tiles are shown and which cells of trees stand, seen from here (SpacePlanetFlight, -SeenLog). */
+	void WriteSeen(const FString& File, const planet::Vec3d& Eye, const planet::Vec3d& Look, int32 Leg, double Seconds) const;
+	void StandingNear(const planet::Vec3d& Dir, float Out[5]) const;
+	// The share of the cells of trees that stand within so many metres of a place.
+	float TreesWithin(const planet::Vec3d& Dir, double RangeM) const; // (for test flights: what stands round a place)
+private:
 	TArray<planet::NodeId> ChunkLaunchQueue;
 
 	/** The tree meshes, each with its own levels of detail. Empty if the content has not been built: cones are drawn instead. */
@@ -578,6 +608,9 @@ private:
 	planet::ScatterRetirements CellRetirements;
 	planet::ScatterLaunches CellLaunches;
 
+	/** The ground where the ship will stand, as a direction, while it is coming down on it. (-FeetFirst) */
+	TOptional<planet::Vec3d> TouchDown;
+
 	/** The terrain, biome registry, and placement rules, shared with the background threads. */
 	TSharedPtr<FPlanetStream, ESPMode::ThreadSafe> Stream;
 	TSharedPtr<const planet::TerrainModel, ESPMode::ThreadSafe> Model;
@@ -587,6 +620,8 @@ private:
 	// Nearest requested leaf, independent of horizon or grass progress.
 	uint64 TerrainFocusKey = MAX_uint64;
 	planet::Vec3d LayerCamera{0.0, 0.0, 0.0};
+	FVector LayerLook = FVector::ForwardVector; // which way the eye looked when the plants were last put in order, and when that was
+	double LayerAtS = 0.;
 	bool bVistaFrustumActive = false;
 	bool bVistaFastUpload = false;
 	bool bVistaTerrainHintDirty = false;

@@ -2,14 +2,19 @@
 // Pages have no camera, streaming, clearance or visibility policy.
 #pragma once
 
+#include "PlanetChunkMesh.h"
 #include "PlanetQuadtree.h"
 #include "PlanetSizes.h"
 #include <array>
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <vector>
 
 namespace planet {
 class TerrainModel;
+class BiomeRegistry;
 }
 
 namespace planet::grass {
@@ -32,12 +37,29 @@ struct PageVertex {
     float fresh = 0.f;
 };
 
+// What the terrain vertex loop knew of a patch, kept until grass is due on it. Most patches are replaced by finer ones before the
+// eye comes within reach of any blade, and what grows on a vertex costs more than all the rest of its work.
+struct PageGround {
+    std::once_flag once;
+    std::atomic<bool> laid{false};
+    std::vector<SurfaceMasks> masks;
+    std::vector<float> heights, waters;
+    std::vector<double> slopes; // degrees
+    double fineM = 0.;
+    std::shared_ptr<const BiomeRegistry> biomes;
+};
+
 struct PagePatch {
     NodeId node;
     Vec3d origin;
     int resolution = 0; // quads along one edge
     std::vector<PageVertex> vertices; // (resolution + 1)^2 row-major, no skirts
+    std::shared_ptr<PageGround> later = nullptr; // set: only the offsets stand so far, layGround writes the rest
 };
+
+// Work out what grows on a patch that was left for later, once, whichever worker asks first; the others wait for it. The same numbers
+// as the vertex loop would have written. Does nothing for a patch that is complete.
+PLANET_API void layGround(const TerrainModel& terrain, PagePatch& patch);
 
 // Borrowed for one build. Hold the immutable owners alive through the call.
 // Either reference one L15 page or ancestor four times, or supply all four
