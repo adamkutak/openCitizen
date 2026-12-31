@@ -495,7 +495,7 @@ void USpaceDiegeticScreenComponent::ConfigureShipEngineering(
 void USpaceDiegeticScreenComponent::UpdateMfdTelemetry(const FSpaceMfdTelemetry& NewTelemetry)
 {
 	MfdTelemetry = NewTelemetry;
-	bPowered = MfdTelemetry.bPowerPlantOnline;
+	bPowered = MfdTelemetry.bPowerPlantOnline && !MfdTelemetry.bStandby;
 	bDirty = true;
 	UpdateMaterialEmissive();
 }
@@ -1266,7 +1266,8 @@ void USpaceDiegeticScreenComponent::DrawScreenContents(const FSpacePaint* Paint,
 			Paint->Rect(0.f, 0.f, W, H, FLinearColor(0.002f, 0.004f, 0.007f, 1.0f));
 			Paint->Frame(14.f, 14.f, W - 28.f, H - 28.f, SpaceUi::Fade(ColOffline, 0.68f), 2.0f);
 			const float FontSize = FMath::Clamp(W * 0.036f, 13.f, 20.f);
-			const FString OfflineMsg = TEXT("SYSTEM OFFLINE // NO POWER");
+			const bool bWaits = Kind == ESpaceDiegeticScreenKind::ShipMfd && MfdTelemetry.bStandby && MfdTelemetry.bPowerPlantOnline;
+			const FString OfflineMsg = bWaits ? TEXT("STANDBY") : TEXT("SYSTEM OFFLINE // NO POWER");
 			const float MeasuredW = Paint->Measure(OfflineMsg, FontSize, FSpacePaint::Bold, 140);
 			const float PillW = FMath::Clamp(MeasuredW + 44.f, 240.f, W - 44.f);
 			const float PillH = 74.f;

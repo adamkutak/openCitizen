@@ -70,6 +70,7 @@ struct SPACEGAME_API FSpaceMfdTelemetry
 	FString ShipName = TEXT("WYVERN");
 	FString HullRegistry = TEXT("Wyvern  Tessel Yards");
 	bool bPowerPlantOnline = true;
+	bool bStandby = false; // has power, waits for its pilot (ASpaceShip::IsDisplayAsleep)
 	bool bEnginesOnline = true;
 	bool bShieldsOnline = true;
 	bool bWeaponsOnline = true;

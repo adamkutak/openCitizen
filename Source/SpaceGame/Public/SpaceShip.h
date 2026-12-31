@@ -1382,6 +1382,9 @@ private:
 	UPROPERTY()
 	TArray<TObjectPtr<USpaceDiegeticScreenComponent>> CockpitMfds;
 	double CockpitMfdSyncAccumSec = 0.0;
+	/** How long the touch displays have been awake; 0 while they wait for a pilot. The left one comes up first. */
+	double DisplaysAwakeSec = 9.0;
+	bool IsDisplayAsleep(const int32 Slot) const { return DisplaysAwakeSec < 0.3 + 0.25 * Slot; }
 	void DestroyCockpitMfds();
 	void RefreshCockpitMfdTelemetry();
 	FVector ResolveMfdViewerWorldCm() const;
