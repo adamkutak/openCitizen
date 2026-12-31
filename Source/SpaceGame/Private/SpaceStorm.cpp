@@ -14,6 +14,9 @@
 #include "PlanetActor.h"
 #include "PlanetStorm.h"
 #include "ProceduralMeshComponent.h"
+#include "SpaceEyeReading.h"
+#include "SpaceFlashLimit.h"
+#include "SpaceOptions.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundWaveProcedural.h"
 
@@ -39,6 +42,7 @@ namespace
 		TWeakObjectPtr<UDirectionalLightComponent> Lamp;
 		SpaceStorm::FFlash Flash;
 		float Age = 9.f, Lux = 0.f, Bright = 0.f;
+		float LampNow = 0.f, Rest = 0.f; // (Rest: what is left of the flash before, going out)
 		bool bLit = false, bDrawn = false, bMissing = false;
 		TArray<FThunder> Waiting;
 	};
@@ -162,8 +166,21 @@ namespace
 	}
 }
 
+bool SpaceStorm::Limited()
+{
+	static const bool bLimited = !FParse::Param(FCommandLine::Get(), TEXT("PriorLightning"));
+	return bLimited;
+}
+
+bool SpaceStorm::Slow()
+{
+	static const bool bAsked = FParse::Param(FCommandLine::Get(), TEXT("ReduceFlashing"));
+	return Limited() && (bAsked || FSpaceOptions::Get().bReduceFlashing);
+}
+
 float SpaceStorm::Light(const FFlash& Flash, const float Age)
 {
+	if (Limited()) { return Flash.Power * static_cast<float>(SpaceFlashLimit::Shape(Age, Flash.Lasts, Flash.Lasts > 3.f)); }
 	if (Age < 0.f || Age >= Flash.Lasts) { return 0.f; }
 	const float Left = 1.f - Age / Flash.Lasts;
 	return Flash.Power * Left * Left * (.25f + .75f * FMath::Square(FMath::Max(0.f, FMath::Cos(Age * Flash.Beat))));
@@ -202,22 +219,31 @@ void SpaceStorm::Begin(const APlanetActor& World, const FVector& ViewCm, const p
 	// The land is lit from where the flash stands in the cloud, less with every kilometre.
 	const float Day = static_cast<float>(FMath::SmoothStep(-.12, .12, SunDotUp));
 	const float Near = static_cast<float>(FMath::Square(2500. / (AwayM + 1500.)));
-	const float Lux = Flash.Power * FMath::Min(1.f, Near) * FMath::Lerp(60.f, 9000.f, Day);
-	if (S.Age < S.Flash.Lasts && Lux < S.Lux) { return; } // a nearer one still stands
+	float Lux = Flash.Power * FMath::Min(1.f, Near) * FMath::Lerp(60.f, 9000.f, Day);
+	if (Limited())
+	{
+		if (S.Age < S.Flash.Lasts && (S.bLit || S.bDrawn) && (AwayM >= 30000. || S.bDrawn)) { return; } // the last one goes out in peace
+		// (Lux is that of the light at its height: the shape already holds the flash's own strength.)
+		const float Most = static_cast<float>(SpaceFlashLimit::LandLux(FSpaceEyeReading::Stops(), FSpaceEyeReading::Scene(), SpaceFlashLimit::LandMost * (Slow() ? SpaceFlashLimit::SlowPart : 1.)));
+		Lux = FMath::Min(Lux, Most) / FMath::Max(Flash.Power, .01f);
+		S.Rest = S.LampNow;
+	}
+	else if (S.Age < S.Flash.Lasts && Lux < S.Lux) { return; } // a nearer one still stands
 	S.Flash = Flash;
 	S.Age = 0.f;
 	S.Lux = Lux;
 	S.bLit = AwayM < 30000. && MakeLamp(S, *Level);
 	if (S.bLit) { S.Lamp->SetWorldRotation((ViewCm - (FootCm + Up * (BaseM * 80.))).Rotation()); }
-	S.bDrawn = Flash.bGround && MakeMesh(S, *Level);
+	S.bDrawn = Flash.bGround && !Slow() && MakeMesh(S, *Level);
 	S.Bright = FMath::Lerp(2600.f, 90000.f, Day);
+	if (Limited()) { S.Bright = FMath::Min(S.Bright, static_cast<float>(SpaceFlashLimit::BoltMost * FMath::Exp2(-FSpaceEyeReading::Stops()))); }
 	if (S.bDrawn)
 	{
 		// (The sound may be reading the first channel by now, on its own thread.)
 		Draw(S, planet::storm::stroke(Flash.Seed, BaseM), FootCm, East, North, Up, ViewCm, BaseM);
 	}
 	else if (S.Mesh.IsValid()) { S.Mesh->SetVisibility(false); }
-	UE_LOG(LogTemp, Display, TEXT("[Weather] %s %.1f km away, %.0f lux"), Flash.bGround ? TEXT("stroke") : TEXT("flash"), AwayM * .001, S.bLit ? Lux : 0.f);
+	UE_LOG(LogTemp, Display, TEXT("[Weather] %s %.1f km away, %.0f lux"), Flash.bGround ? TEXT("stroke") : TEXT("flash"), AwayM * .001, S.bLit ? Lux * (Limited() ? Flash.Power : 1.f) : 0.f);
 }
 
 void SpaceStorm::Tick(UWorld& World, const FVector& ViewCm, const double Seconds, const bool bIndoors)
@@ -230,7 +256,10 @@ void SpaceStorm::Tick(UWorld& World, const FVector& ViewCm, const double Seconds
 		const bool bOver = S.Age >= S.Flash.Lasts;
 		if (S.bLit && S.Lamp.IsValid())
 		{
-			S.Lamp->SetIntensity(Now * S.Lux);
+			// (A new flash takes the lamp over while the last one is still going out: never in a step.)
+			S.Rest *= FMath::Exp(-static_cast<float>(FMath::Min(Seconds, .1)) / .15f);
+			S.LampNow = FMath::Max(Now * S.Lux, Limited() ? S.Rest : 0.f);
+			S.Lamp->SetIntensity(S.LampNow);
 			S.Lamp->SetVisibility(!bOver);
 		}
 		if (S.bDrawn && S.Mesh.IsValid() && S.Glow.IsValid())
@@ -241,7 +270,7 @@ void SpaceStorm::Tick(UWorld& World, const FVector& ViewCm, const double Seconds
 			S.Glow->SetScalarParameterValue(TEXT("Glow"), S.Bright * (Down < 1.f ? .06f : FMath::Max(.05f, Now)));
 			S.Mesh->SetVisibility(!bOver);
 		}
-		if (bOver) { S.bLit = S.bDrawn = false; }
+		if (bOver) { S.bLit = S.bDrawn = false; S.LampNow = 0.f; }
 		S.Age += static_cast<float>(FMath::Min(Seconds, .1));
 	}
 	for (int32 I = S.Waiting.Num() - 1; I >= 0; --I)

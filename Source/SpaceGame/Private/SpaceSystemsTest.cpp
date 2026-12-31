@@ -255,6 +255,11 @@ void ASpaceGameMode::TickSystemsTest(const float DeltaSeconds)
 			for (int32 i = FSpaceOptions::Epic; i > Start; --i) { MenuStack.Left(); }
 			Check(bMatched && Options.Detail == Start && Options.RenderScale == Scale,
 				TEXT("the lighting slider uses Unreal's four levels and preserves picture size"));
+			const bool bCalm = Options.bReduceFlashing;
+			const bool bFound = MenuStack.Find(TEXT("Reduce flashing"));
+			if (bFound) { MenuStack.Pick(); }
+			Check(bFound && Options.bReduceFlashing != bCalm, TEXT("the Escape menu switches flashing light down"));
+			Options.bReduceFlashing = bCalm;
 		});
 		Show(TEXT("11f_credits"), [&]()
 		{
