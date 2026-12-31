@@ -62,7 +62,8 @@ def suit_shader(flight=False):
 float grain = saturate(Response.z);
 float cavity = smoothstep(.022, .76, abs(Key.y - .5) * 2.);
 float edge = saturate((frac(Key.x * 16.) - .5) / .36);
-float hide = 1. - step(.45, abs(SurfaceID - 11.));
+// (Both leathers, 11 and 15. The second was taken for moulded hardware: mantles, belts and boots were smooth plastic.)
+float hide = 1. - step(.45, min(abs(SurfaceID - 11.), abs(SurfaceID - 15.)));
 float3 detail = lerp(TwillNormal, LeatherNormal, hide);
 float3 mask = lerp(TwillMask.rgb, LeatherMask.rgb, hide);
 // Plates, bottles, buckles and cuffs are moulded, not woven. They keep a
@@ -209,10 +210,12 @@ textiles *= 1.+.15*aged*patches;
 textiles = lerp(textiles, dot(textiles,float3(.2126,.7152,.0722))*float3(1.08,1.,.88), .20*aged*saturate(patches));
 textiles += (.075*wearThrough+.035*binding*sash*facing)*float3(.76,.61,.46);
 albedo = lerp(albedo,max(.0006,textiles),woven);
+// Leather takes the light and the hand unevenly too: broad soft patches, darker in the pores.
+albedo *= 1.+hide*(.13*patches+.24*raised);
 float2 napNormal = float2((.22*knit+.21*webbing+.045*dress)*sin(tile.x*6.283185)*resolved.x,
     (.069+.042*dress)*sin(warp)*yarnFade);
 NormalTS = normalize(float3(NormalTS.xy + woven*(.32*detail.xy+napNormal),max(.32,NormalTS.z)));
-Rough = clamp(Rough + woven*(.037-.24*structure-.098*wearThrough)+.04*hide,.115,.94);
+Rough = clamp(Rough + woven*(.037-.24*structure-.098*wearThrough)+hide*(.04+.05*patches),.115,.94);
 // Keep the narrow highlights of brass and enamel. Broad cloth and rubber
 // should absorb considerably more than polished hardware in the same light.
 Spec = lerp(.46,.184+.061*saturate(fibre+wearThrough),woven);
