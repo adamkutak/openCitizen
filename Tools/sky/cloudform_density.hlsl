@@ -42,6 +42,12 @@ if (HeroK > .01)
         float3 Young = float3(length(Stand - float2(-3.6, -8.4)), length(Stand - float2(-6.2, -14.)), length(Stand - float2(-8.6, -19.)))
             - float3(3.7, 2.9, 2.1) * sqrt(saturate(1. - Climb / float3(.74, .50, .30))) + 30. * max(0., Climb - float3(.74, .50, .30));
         TrunkKm = min(TrunkKm, min(Young.x, min(Young.y, Young.z)));
+        // The outline is made of heads as well: drawn by the slow noise alone it was smooth like a hill.
+        if (TowerForm > 0. && abs(TrunkKm) < 9.)
+        {
+            float4 Knobs = SKY_VOLUME(DetailMap, Air * (Rad / 13000.) + .27, 1.), Small = SKY_VOLUME(DetailMap, Air * (Rad / 4700.) + .61, 1.);
+            TrunkKm -= TowerForm * smoothstep(.0, .12, Climb) * ((Knobs.b - .30) * 3.4 + (Small.b - .30) * 1.7);
+        }
         float Round = AwayKm + (Warp.r - .5) * 9. + (Warp.g - .5) * 5.;
         Great.x = HeroK * smoothstep(2.7, -2.7, TrunkKm + (Warp.r - .5) * 6. + (Warp.g - .5) * 4.);
         // Near the ice it dissolves outwards into the plate that it feeds: ending sharply there it stood under it as a dark star.
@@ -233,6 +239,23 @@ if (Grand > 0. && Hn > 0. && Hn < 1.2)
         float4 Fine = Bulk;
         if (!Shade) { Fine = SKY_VOLUME(DetailMap, (At + Curl) / 1300., LodFine); }
         Mass += ((1. - Bulk.b) - .67) * -.4 * lerp(.35, 1., saturate(Hn * 3.)) * lerp(1., .55, Deep) * lerp(1., .5, Crown) * (1. - .7 * smoothstep(2., 5., Lod)) * smoothstep(-.02, .16, Mass);
+        // The flanks of the great tower are heaped up of heads two or three kilometres wide, each made of smaller ones, with dark folds between them.
+        float Pile = 0., Crease = .33, Facing = 1.;
+        float Skirt = TowerForm * max(smoothstep(.01, .20, Great.x), .85 * HeroK * smoothstep(46., 34., length(GreatKm)) * max(smoothstep(.22, .34, Build), smoothstep(25., 14., length(GreatKm))));
+        if (Skirt > .01)
+        {
+            float4 Boss = SKY_VOLUME(DetailMap, (At + Curl * 3.) / 21000. + .43, clamp(log2(SeeM / 164.), 0., 6.));
+            Pile = Skirt * saturate(Hn * 5. - .3) * saturate((CloudTopM * .84 - 700. - Alt) / 1500.);
+            Crease = .72 * Boss.b + .28 * Bulk.b;
+            // The side turned away from the sun looks at the dark half of the sky: a storm against the light is a dark shape.
+            float3 LeeT = normalize(cross(float3(0., 0., 1.), Hero) + 1.e-4), SunT = float3(SunDir.x * MapTurn.x + SunDir.y * MapTurn.y, SunDir.y * MapTurn.x - SunDir.x * MapTurn.y, SunDir.z);
+            float2 SunAt = float2(dot(SunT, LeeT), dot(SunT, normalize(cross(Hero, LeeT))));
+            Facing = lerp(1., smoothstep(-.75, .65, dot(SunAt, GreatKm - float2(2., 1.7)) / max(1., length(GreatKm - float2(2., 1.7)))), smoothstep(.15, .5, length(SunAt)));
+            float Outside = 1. - smoothstep(.01, .20, Great.x);
+            float Push = ((Boss.b - .33) * .7 + (Bulk.b - .33) * lerp(.32, .75, Outside)) * (1. + 1.6 * Crown * Outside);
+            // (Round its foot they only carve: pushed out as well, thin air there grew floating rings.)
+            Mass += Pile * lerp(Push, min(Push - .06, 0.), Outside) * smoothstep(lerp(-.12, -.30, Outside), lerp(.10, -.05, Outside), Mass);
+        }
         float Profile = saturate((Mass + Blur) * 3. / (1. + 6. * Blur));
         // r, g wisps, coarse and fine; b, a heads, coarse and fine. Wisps are fine at the skin, heads coarse.
         float Wisp = lerp(Fine.g, Fine.r, Profile);
@@ -277,6 +300,7 @@ if (Grand > 0. && Hn > 0. && Hn < 1.2)
         SkyOpen *= lerp(1., .30 + 1.75 * (1. - Belly), Gloom * smoothstep(.30, .04, Hn));
         // Its flanks see half of the sky at most, the other half is the storm itself.
         SkyOpen *= lerp(1., lerp(.45, 1., smoothstep(.72, 1., Hn)), Great.x);
+        SkyOpen *= lerp(1., lerp(.5, 1.3, smoothstep(.14, .52, Crease)) * lerp(.55, 1.08, smoothstep(.08, .75, Hn)) * lerp(.48, 1.05, Facing), Pile);
         CloudAlbedo = CloudTint * lerp(1., .955, saturate(Rain * 1.2) * (1. - saturate(Hn * 1.6)));
     }
 }
@@ -323,6 +347,10 @@ if (LightM > 0. && Gloom > 0.)
 if (Shelf.x > .01 && abs(Alt - CloudBaseM) < 1250.)
 {
     float3 Slow = AirM + Drift;
+    // Combed along the front: long bands that sweep round the storm, where the folds were as long as they were high.
+    float2 Out = GreatKm - float2(-1., 1.);
+    float3 Swept = float3(atan2(Out.y, Out.x) * (11000. / 2.7) + AirTime * 3., length(Out) * 1000., Alt * 1.25);
+    Slow = lerp(Slow, Swept, step(.5, TowerForm));
     float4 Torn = SKY_VOLUME(ShapeMap, float3(Slow.xy, Slow.z) / 5200. + .19, clamp(log2(SeeM / 41.), 0., 6.));
     float4 Shred = float4(.5, .5, .5, .5);
     if (LightM < 260.) { Shred = SKY_VOLUME(DetailMap, Slow / 1500., clamp(log2(SeeM / 12.), 0., 6.)); }
@@ -335,7 +363,7 @@ if (Shelf.x > .01 && abs(Alt - CloudBaseM) < 1250.)
     float Step = lerp(.5, abs(Rise * 2. - 1.), Ledge);
     float Lift = saturate((Alt - (CloudBaseM - 950.)) / 1700.);
     float Arm = smoothstep(0., .85, Shelf.x);
-    float Edge = Shelf.y + 2.6 * (1. - Arm) + 2.3 * Lift + lerp(.1, 1.3, smoothstep(.35, .65, Wide.a)) * Step * Step * smoothstep(60., 20., SeeM) + (Wide.r - .5) * 1.6 + (Torn.r - .5) * 1.2 + (Shred.r - .5) * .6;
+    float Edge = Shelf.y + 2.6 * (1. - Arm) + 2.3 * Lift + lerp(lerp(.1, 1.3, smoothstep(.35, .65, Wide.a)), lerp(2.2 * .4, 2.2, smoothstep(.30, .60, Wide.a)), TowerForm) * Step * Step * smoothstep(60., 20., SeeM) + (Wide.r - .5) * 1.6 + (Torn.r - .5) * lerp(1.2, 1.7, TowerForm) + (Shred.r - .5) * lerp(.6, lerp(1.1, .25, smoothstep(.15, .55, Lift)), TowerForm);
     float FloorM = CloudBaseM - 930. * smoothstep(4.5, 11., Shelf.y) + 1700. * (1. - Arm) + (Torn.g - .5) * 760. + (Wide.g - .5) * 500. + (Shred.g - .5) * 240.;
     float Fill = smoothstep(12.6, 12.1, Edge) * smoothstep(FloorM, FloorM + 190., Alt) * smoothstep(CloudBaseM + 1100., CloudBaseM + 500., Alt) * smoothstep(0., .12, Shelf.x);
     // Towards its ends it breaks up into rags.
@@ -345,7 +373,9 @@ if (Shelf.x > .01 && abs(Alt - CloudBaseM) < 1250.)
     {
         // Its front has the open sky before it; underneath only what comes in from the side.
         float Outer = smoothstep(9.6, 12.4, Edge);
-        SkyOpen = lerp(SkyOpen, lerp(.07, .33, Outer) * (.80 + .40 * Torn.g) * lerp(1., lerp(.62, 1.18, smoothstep(.10, .85, Rise)), Ledge) * lerp(.7, 1.15, Lift), saturate(1. - Extinction / max(ShelfExt, 1.e-7)));
+        SkyOpen = lerp(SkyOpen, lerp(lerp(.07, .33, Outer) * (.80 + .40 * Torn.g) * lerp(1., lerp(.62, 1.18, smoothstep(.10, .85, Rise)), Ledge) * lerp(.7, 1.15, Lift),
+            // Tier over tier: each has a pale lip that catches the sky and a dark groove under it, and the whole darkens towards its ragged foot.
+            lerp(.05, .28, Outer * smoothstep(.62, .22, Lift)) * lerp(.40, 1.45, smoothstep(.05, .80, Rise) * smoothstep(1., .90, Rise) * lerp(.55, 1., Ledge)) * (.55 + .90 * smoothstep(.28, .66, lerp(.30, .70, smoothstep(.15, .6, Lift)) * (Torn.g - Shred.g) + Shred.g)) * lerp(.55, 1., smoothstep(0., .25, Lift)), TowerForm), saturate(1. - Extinction / max(ShelfExt, 1.e-7)));
         CloudAlbedo = CloudTint * .975;
         Extinction = ShelfExt;
     }
@@ -366,7 +396,7 @@ if (Grand > 0. && DustOn < .5 && Alt - AnvilM < 2300. && Alt - AnvilM > -1900. -
     Reach = max(Reach, HeroK * smoothstep(35., 9., length(Plate) + (Broad.r - .5) * 17.));
     // Over a hurricane (Cyclone: its middle, axes of the map; length = its radius in thousands of kilometres) the ice flows out in one
     // great shield: open at the eye, highest round it, falling and thinning outwards, combed along the spiral of its bands.
-    float Whirl = 0., Dome = 0., Streak = .5, Closed = 0., Out = 0.;
+    float Whirl = 0., Dome = 0., Streak = .5, Closed = 0., Out = 0., WhirlM = 0., WhirlOd = 0.;
     float4 Wisps = float4(.5, .5, .5, .5);
     float CycloneR = length(Cyclone) > .01 ? length(Air - normalize(Cyclone)) * SeaM / (length(Cyclone) * 1.e6) : 9.;
     if (CycloneR < 1.2)
@@ -392,6 +422,30 @@ if (Grand > 0. && DustOn < .5 && Alt - AnvilM < 2300. && Alt - AnvilM > -1900. -
         Dome = smoothstep(.06, .13, EyeR) * smoothstep(1., .16, CycloneR);
         float Shield = smoothstep(.040, .088, EyeR + (Broad.r - .5) * .045 + (Wisps.b - .5) * .03 - .032 * saturate((Alt - AnvilM + 1500.) / 3200.)) * smoothstep(1.10, .46, CycloneR + (Broad.b - .5) * .30 - (Streak - .5) * lerp(.10, .85, Out)) * lerp(1., .50, smoothstep(.55, .95, CycloneR));
         Closed = smoothstep(.44, .17, CycloneR + (Streak - .5) * .30 + (Broad.g - .5) * .16);
+        // (WhirlForm.) From orbit that was a flat white disc with an even rim, and loose slabs round it. Now the ice thins out over a hundred kilometres
+        // and more, in fibres that stream away, the arms stand up from it as broad swells with shade between them, and towers break through in packs.
+        if (WhirlForm > .5)
+        {
+            float4 Pack = SKY_VOLUME(ShapeMap, AirM / 118000. + .37, clamp(log2(SeeM / 920.), 0., 5.)), Boil = SKY_VOLUME(ShapeMap, AirM / 39000. + .71, clamp(log2(SeeM / 305.), 0., 5.)), Heap = SKY_VOLUME(ShapeMap, AirM / 13000. + .23, clamp(log2(SeeM / 101.), 0., 5.));
+            // Two broad arms wind in to the wall of the eye and stand one to two kilometres above the lanes between them. Close round the eye all is one smooth shield.
+            float Wind2 = 2. * Turn + 2.2 * (Slow.g - .5) + 1.5 * (Pack.r - .5), Arm = .5 + .5 * sin(Wind2), Apart = smoothstep(.13, .27, CycloneR);
+            float Strand2 = .5 + .5 * sin(7. * Turn + 5. * (Slow.r - .5) + 3.2 * (Pack.g - .5) + 1.6 * (Boil.r - .5));
+            Arm = smoothstep(-.05, .95, Arm + .34 * (Wisps.r - .5) + .20 * (Boil.g - .5) + .16 * (Strand2 - .5));
+            float Bent = Bend - 1.5 * CycloneR + .34 * (Pack.b - .5) + .06 * (Boil.b - .5);
+            float Fib = SKY_VOLUME(ShapeMap, float3(cos(Bent) * 1.7, sin(Bent) * 1.7, CycloneR * .35 + .2) + (Slow.gbr - .5) * .30, Fine).r * .6 + .4 * SKY_VOLUME(ShapeMap, float3(cos(Bent) * 5.3, sin(Bent) * 5.3, CycloneR * .9 + .6) + (Pack.brg - .5) * .5, min(6., Fine + 1.5)).r - .5;
+            Fib *= smoothstep(.22, .46, CycloneR); // (further in they were straight lines into the eye)
+            float Far = CycloneR + .22 * (Slow.r - .5) + .12 * (Pack.b - .5) + .08 * (Boil.b - .5);
+            float High = saturate((Alt - AnvilM + 1850.) / 3300.), Round3 = lerp(CycloneR, EyeR, .25) + .010 * (Wisps.g - .5);
+            float Hole = smoothstep(.056 + .034 * High * High, .076 + .038 * High * High, Round3 + .030 * (Broad.r - .5));
+            float Core = 1. - smoothstep(.14, .84, Far - .42 * Fib - .30 * (Arm - .35) * Apart - .10 * (Boil.r - .5)), Veil = 1. - smoothstep(.40, 1.04, Far - .45 * Fib);
+            float Blown = smoothstep(.36, .62, Slow.b * .6 + Pack.g * .4), Solid = Core * Core * Core * Core;
+            WhirlOd = Hole * smoothstep(1.2, 1.05, CycloneR) * (16. * Solid * lerp(1., (.07 + .93 * Arm * Arm) * (.45 + .75 * Strand2), Apart) + Veil * Veil * (.08 + .55 * Arm * smoothstep(.42, .60, Boil.r) + 1.3 * Blown * saturate(.25 + 1.6 * Fib) * saturate(.25 + 1.6 * Fib)));
+            float Hot = smoothstep(.55, .95, Arm) * smoothstep(.52, .64, Pack.g) * smoothstep(.16, .26, CycloneR) * smoothstep(.74, .50, CycloneR);
+            WhirlM = 900. - 700. * smoothstep(.12, .9, CycloneR) - 500. * smoothstep(.14, .085, CycloneR) - 1700. * Apart * (1. - Arm) + 800. * (.8 * Wisps.r + .2 * Hairs.r - .5) * lerp(.4, 1., Apart) + 750. * (Strand2 - .5) * lerp(.18, 1., Apart) + (260. + 500. * Apart * Arm) * (Boil.g - .5) + 220. * Apart * Arm * (Heap.r - .5) + 400. * (1. - Core) * Fib;
+            // Near by a shield without its fine swells was polished china.
+            WhirlM += smoothstep(190000., 110000., FarG) * (1. - .7 * Apart * (1. - Arm)) * (700. * (Wisps.g - .5) + 760. * (Broad.r - .5) + 380. * (Heap.r - .5) + 420. * (Boil.b - .5));
+            WhirlM += 1300. * Hot * smoothstep(.46, .72, .74 * Boil.r + .26 * Heap.r);
+        }
         Reach = lerp(Reach, Shield * saturate(lerp(.26 + .66 * Band.a + .85 * (Streak - .38), .92 + .16 * (Streak - .5), Closed)), Whirl);
     }
     // (The bounds of its top and foot, as in cloud_weather.hlsl: outside them nothing below is worth reading.)
@@ -437,8 +491,16 @@ if (Grand > 0. && DustOn < .5 && Alt - AnvilM < 2300. && Alt - AnvilM > -1900. -
         float CoreKm = length(GreatKm - float2(7.6, 6.5)) + (Pouch.b - .5) * 7.;
         FootAt -= HeroK * 1700. * smoothstep(15., 4., CoreKm);
         TopAt += HeroK * (1150. * smoothstep(7.5, .5, CoreKm) - 750. * smoothstep(10., 50., CoreKm));
+        if (WhirlForm > .5 && Whirl > 0.)
+        {
+            float RoofM = CloudTopM - AnvilM - 60.;
+            WhirlM = WhirlM < RoofM * .6 ? WhirlM : RoofM * (1. - .4 * exp(-(WhirlM / RoofM - .6) / .4));
+            TopAt = lerp(TopAt, AnvilM + WhirlM, Whirl);
+            FootAt = lerp(FootAt, max(AnvilM - 1850., TopAt - lerp(450., 2300., saturate(WhirlOd * .12))), Whirl);
+        }
         float Within = saturate((TopAt - Alt) / 300.) * saturate((Alt - FootAt) / lerp(900., 300., Reach));
         float AnvilExt = Grand * AnvilThick * Sheet * Sheet * Sheet * Within * (1. - .88 * Out * Whirl);
+        if (WhirlForm > .5) AnvilExt = lerp(AnvilExt, WhirlOd / max(300., TopAt - FootAt) * saturate((TopAt - Alt) / lerp(400., 160., saturate(WhirlOd * .3))) * saturate((Alt - FootAt) / 300.), Whirl);
         float Share = AnvilExt / max(1.e-7, Extinction + AnvilExt);
         Extinction += AnvilExt;
         SkyOpen = lerp(SkyOpen, lerp(.42, 1., saturate((Alt - FootAt) / 1500.)), Share);
@@ -447,7 +509,10 @@ if (Grand > 0. && DustOn < .5 && Alt - AnvilM < 2300. && Alt - AnvilM > -1900. -
 }
 
 // Ice, high up and thin: long fibres combed out along the wind.
-if (Found.b > .08 && abs(Alt - IceM - (Broad.r - .5) * 900.) < 420.)
+// Seen edge-on on the rim of the globe a sheet of two hundred metres is far thinner than a pixel and broke into dashes: there it is spread over the height of
+// two pixels, with as much ice in it as before.
+float RimIce = RimSoft * smoothstep(.30, .08, abs(dot(Up, (PlaceM - EyeM) / max(FarM, 1.)))) * smoothstep(150000., 450000., FarM) * smoothstep(16000., 48000., length(EyeM) - SeaM);
+if (Found.b > .08 && abs(Alt - IceM - (Broad.r - .5) * 900.) < 420. + 730. * RimIce)
 {
     float Lat = asin(clamp(Air.z, -1., 1.)) * SeaM;
     float Lon = atan2(Air.y, Air.x) * SeaM;
@@ -474,7 +539,8 @@ if (Found.b > .08 && abs(Alt - IceM - (Broad.r - .5) * 900.) < 420.)
     Strand = pow(Strand, 1.35) * (.62 + .38 * saturate(Hair.g * 1.9 - .35)) * (.15 + 1.4 * Patch) * (.70 + .6 * Tuft.b) * (1. + 2.6 * (Thread - .45));
     // Not one flat sheet: every bundle of fibres hangs at its own height, thin, and trails off downwards where its crystals fall.
     float HalfM = lerp(95., 210., Comb.g), Off = Alt - IceM - (Broad.r - .5) * 900. - (Comb.b - .5) * 420. - (Hair.b - .5) * 130.;
-    float Layer = saturate(1. - (Off > 0. ? Off / (HalfM * .6) : -Off / (HalfM * 1.4))) * min(3.2, 420. / HalfM) * saturate((420. - abs(Alt - IceM - (Broad.r - .5) * 900.)) / 60.);
+    float RimM = RimIce * clamp(FarM * PixelRad * 1.6, 0., 1100.); HalfM = max(HalfM, RimM);
+    float Layer = saturate(1. - (Off > 0. ? Off / (HalfM * lerp(.6, .8, RimIce)) : -Off / (HalfM * lerp(1.4, 1.1, RimIce)))) * min(3.2, 420. / HalfM) * saturate((420. + 730. * RimIce - abs(Alt - IceM - (Broad.r - .5) * 900.)) / lerp(60., 400., RimIce));
     // Over a weather system the fibres close up into a milky shield.
     float Shield = smoothstep(.55, .95, Found.b);
     float IceExt = CloudIce * Layer * saturate(Found.b * 1.5 - .12) * lerp(lerp(Strand, .42, smoothstep(3.5, 5., LodIce)), .9 + 1.3 * Strand, Shield);
@@ -626,6 +692,9 @@ if (LightM <= 0. && HeroK > .01 && DustOn < .5 && Alt < AnvilM - 1500. && Extinc
     float NearestKm = clamp(-dot(GreatKm, Along) / max(1.e-4, dot(Along, Along)), 0., RayKm);
     Under = max(Under, smoothstep(9.5, 5.5, length(GreatKm + Along * NearestKm)) * smoothstep(4., 8., NearestKm) * smoothstep(9., 14., length(GreatKm)));
     float Left = lerp(1., .25, ShieldShade * HeroK * Under * smoothstep(-.02, .06, dot(Up, SunDir)));
+    // (The tower is thick enough to stand in its own shade: with this on it, the ends of the rule stood in its flank as a slab with a straight top.)
+    Left = lerp(Left, 1., TowerForm * smoothstep(.25, .75, Deep));
     CloudAlbedo *= Left;
-    SkyOpen = saturate(SkyOpen / max(.35, Left));
+    // The sky's light comes out nearly as it was, over a soft shoulder: cut off at its limit, every fold had the same light.
+    SkyOpen = lerp(saturate(SkyOpen / max(.35, Left)), lerp(SkyOpen, 1. - exp(-2.7 * SkyOpen), (1. - Left) / .75), TowerForm);
 }

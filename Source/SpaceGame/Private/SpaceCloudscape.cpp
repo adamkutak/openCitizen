@@ -1264,6 +1264,12 @@ void SpaceCloudscape::Live(UMaterialInstanceDynamic& Look, const APlanetActor& W
 	Look.SetScalarParameterValue(TEXT("PaleMist"), PaleMist);
 	static const float ShieldShade = FParse::Param(FCommandLine::Get(), TEXT("PriorShieldShade")) ? 0.f : 1.f; // for comparison: small clouds under the great storm's ice in full sun
 	Look.SetScalarParameterValue(TEXT("ShieldShade"), ShieldShade);
+	static const float WhirlForm = FParse::Param(FCommandLine::Get(), TEXT("WhirlForm")) ? 1.f : 0.f; // the hurricane from orbit: a feathered shield with arms and towers, where it was a flat white disc
+	Look.SetScalarParameterValue(TEXT("WhirlForm"), WhirlForm);
+	static const float TowerForm = FParse::Param(FCommandLine::Get(), TEXT("PriorTowerForm")) ? 0.f : 1.f; // the tower of a great storm and its shelf heaped up of heads, where they were a flat dark slab
+	Look.SetScalarParameterValue(TEXT("TowerForm"), TowerForm);
+	static const float RimSoft = FParse::Param(FCommandLine::Get(), TEXT("RimSoft")) ? 1.f : 0.f; // thin ice clouds on the rim of the globe: a soft veil, where they broke into bright dashes
+	Look.SetScalarParameterValue(TEXT("RimSoft"), RimSoft);
 	const planet::Vec3d Eye = World.ToPlanetM(ViewCm), Up = planet::normalized(Eye);
 	const double RadiusM = World.Terrain().radiusM(), AltM = planet::length(Eye) - RadiusM;
 	planet::Vec3d East = planet::cross(planet::Vec3d(0., 0., 1.), Up);
