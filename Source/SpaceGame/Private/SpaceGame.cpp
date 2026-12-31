@@ -1,6 +1,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Modules/ModuleManager.h"
+#include "SpaceBodyList.h"
 
 namespace
 {
@@ -31,6 +32,7 @@ namespace
 		{
 			FDefaultGameModuleImpl::StartupModule();
 			AddTheLandsLook();
+			SpaceBodyList::Begin();
 		}
 	};
 }
