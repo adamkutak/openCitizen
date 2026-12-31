@@ -803,6 +803,56 @@ namespace
 		}
 	}
 
+	void CheckBrakingFeel()
+	{
+		// The brake should carry weight without turning frame rate or thin
+		// air into a different ship: a fast, drifting approach stops in a
+		// bounded distance, never reverses through rest, and dense air
+		// helps only modestly beside the drives themselves.
+		double VacuumDistance = 0.;
+		for (const double Density : {0., .25, 1.})
+		{
+			double FirstDistance = 0.;
+			double FirstSeconds = 0.;
+			for (const int Fps : {24, 30, 60, 144})
+			{
+				Run Stop;
+				Stop.Env.Density = Density;
+				Stop.Env.LimitMps = 300.;
+				Stop.V = {120., 18., -6.};
+				Stop.Input.Brake = true;
+				double Seconds = 0.;
+				double SlowestForward = Stop.V.x;
+				while (length(Stop.V) > .1 && Seconds < 10.)
+				{
+					Stop.Frame(1. / Fps);
+					Seconds += 1. / Fps;
+					SlowestForward = std::min(SlowestForward, Stop.V.x);
+				}
+				const double Distance = length(Stop.Travel);
+				std::printf("Brake density %.2f @%d Hz: %.2f s, %.2f m\n", Density, Fps, Seconds, Distance);
+				Require(length(Stop.V) <= .1 && Seconds > 1.4 && Seconds < 2.1,
+					"braking from a fast approach takes a bounded, weighty stop");
+				Require(Distance > 28. && Distance < 37. && SlowestForward >= 0.,
+					"braking distance is bounded and never reverses through rest");
+				if (FirstDistance == 0.)
+				{
+					FirstDistance = Distance;
+					FirstSeconds = Seconds;
+				}
+				Require(std::abs(Distance / FirstDistance - 1.) < .01
+					&& std::abs(Seconds - FirstSeconds) < .06,
+					"braking feel does not change with frame rate");
+				if (Density == 0. && Fps == 60) { VacuumDistance = Distance; }
+				if (Density == 1. && Fps == 60)
+				{
+					Require(Distance < VacuumDistance && Distance > VacuumDistance * .9,
+						"dense air shortens braking only modestly");
+				}
+			}
+		}
+	}
+
 	void CheckSteering()
 	{
 		Run Turn;
@@ -1044,6 +1094,7 @@ int main()
 	CheckDirectMouse();
 	CheckPointer();
 	CheckHover();
+	CheckBrakingFeel();
 	CheckFinish();
 	CheckEngineManagement();
 	CheckLanding();

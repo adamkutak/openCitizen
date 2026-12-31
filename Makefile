@@ -45,8 +45,9 @@ $(OUT)/biome_tests: $(CORE_SRC) $(CORE_HDR) $(BIOME_SRC) $(TEST_HDR)
 	@mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) -ITests/PlanetCore $(CORE_SRC) $(BIOME_SRC) -o $@
 
-test-orbit: $(OUT)/orbital_approach
+test-orbit: $(OUT)/orbital_approach $(OUT)/flight_handling
 	$(OUT)/orbital_approach
+	$(OUT)/flight_handling
 
 FLIGHT_SRC := Source/SpaceGame/Private
 $(OUT)/orbital_approach: $(CORE_SRC) $(CORE_HDR) Tests/Flight/OrbitalApproach.cpp \
@@ -55,6 +56,12 @@ $(OUT)/orbital_approach: $(CORE_SRC) $(CORE_HDR) Tests/Flight/OrbitalApproach.cp
 	@mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) -ffp-contract=off -I$(FLIGHT_SRC) -ISource/SpaceGame/Public \
 	    Tests/Flight/OrbitalApproach.cpp $(FLIGHT_SRC)/SpaceFlightModel.cpp $(CORE_SRC) -o $@
+
+FLIGHT_HDR := $(wildcard Source/SpaceGame/Public/Space*.h Source/SpaceGame/Private/Space*.h)
+$(OUT)/flight_handling: Tests/Flight/FlightHandling.cpp $(FLIGHT_SRC)/SpaceFlightModel.cpp $(FLIGHT_HDR) Makefile
+	@mkdir -p $(OUT)
+	$(CXX) $(CXXFLAGS) -ffp-contract=off -I$(FLIGHT_SRC) -ISource/SpaceGame/Public \
+	    Tests/Flight/FlightHandling.cpp $(FLIGHT_SRC)/SpaceFlightModel.cpp -o $@
 
 map: $(OUT)/planet_map
 
