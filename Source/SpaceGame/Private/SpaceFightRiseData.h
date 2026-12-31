@@ -2,6 +2,7 @@
 
 /** Made by a script from captured getting-up (mocap.cs.cmu.edu, subjects 139 and 140; funded by NSF EIA-0196217): fifteen a second, millimetres and thousandths.
  * A row: hips, the torso's up and ahead, knees and ankles left and right; then elbows and wrists left and right in the torso's own space from the hips. */
+// The numbers are recorded motion and not under this project's MIT License: use them in games and products as you like, do not sell the data itself (CREDITS.md).
 namespace SpaceFightRiseData
 {
 	constexpr int Wide = 33;

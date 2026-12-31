@@ -2,6 +2,7 @@
 
 /** Made by a script from captured falls (mocap.cs.cmu.edu, subjects 75, 90, 104, 113 and 140; funded by NSF EIA-0196217): thirty a second, the rows as in
  * SpaceFightRiseData. They begin on their feet and facing ahead, and end lying. The last of the way down onto back and side is eased, not filmed. */
+// The numbers are recorded motion and not under this project's MIT License: use them in games and products as you like, do not sell the data itself (CREDITS.md).
 namespace SpaceFightFallData
 {
 	constexpr int Wide = 33;
