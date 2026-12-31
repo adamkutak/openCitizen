@@ -27,7 +27,7 @@
 namespace
 {
 	/** The numbers of a person, in the order of FIELDS in Tools/unreal/import_far_crowd.py. */
-	constexpr int32 Numbers = 28, CutAt = 15, HatAt = 25;
+	constexpr int32 Numbers = 34, CutAt = 15, HatAt = 25;
 	constexpr int32 MostNear = 26;
 	constexpr double StripCm = 90.;
 	constexpr int32 MostLanes = 24;
@@ -35,12 +35,14 @@ namespace
 	double NearCm() { static const double Cm = [] { double M = 46.; FParse::Value(FCommandLine::Get(), TEXT("FarNear="), M); return 100.*M; }(); return Cm; }
 	/** Nobody turns into somebody else before one's eyes nearer than this. */
 	constexpr double OpenlyCm = 2000.;
-	bool Openly() { static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("FarRush")); return bOn; }
+	/** Where the reduced figures lie. -NoFarFigures, for a test: looked for where there are none, as in a package that came without them. */
+	const TCHAR* Reduced_() { static const bool bNone = FParse::Param(FCommandLine::Get(), TEXT("NoFarFigures")); return bNone ? TEXT("/Game/Characters/People/FarCrowdNone/SK_FarMid_") : TEXT("/Game/Characters/People/FarCrowd/SK_FarMid_"); }
+	bool Openly() { static const bool bOn = !FParse::Param(FCommandLine::Get(), TEXT("PriorFarRush")); return bOn; }
 	double FarCm() { static const double Cm = NearCm()+FMath::Max(400., NearCm()*.22); return Cm; }
 	const TCHAR* const HatIs[] = {TEXT("cap"), TEXT("knit"), TEXT("wrap"), TEXT("brim")}; // (HATS in Tools/blender/build_far_crowd.py)
 	FVector Seen(const float* Own, const float* Base) { return FVector(FMath::Sqrt(FMath::Max(0.f, Own[0]*Base[0])), FMath::Sqrt(FMath::Max(0.f, Own[1]*Base[1])), FMath::Sqrt(FMath::Max(0.f, Own[2]*Base[2]))); }
-	const TCHAR* const Colours[] = {TEXT("SkinTone"), TEXT("HairTone"), TEXT("OwnDrill"), TEXT("OwnSecond"), TEXT("OwnAccent"), TEXT("BaseDrill"), TEXT("BaseSecond"), TEXT("BaseAccent")};
-	int32 PlaceOf(const int32 Colour) { return 3*Colour+(3*Colour >= CutAt); } // (the haircut lies in between)
+	const TCHAR* const Colours[] = {TEXT("SkinTone"), TEXT("HairTone"), TEXT("OwnDrill"), TEXT("OwnSecond"), TEXT("OwnAccent"), TEXT("BaseDrill"), TEXT("BaseSecond"), TEXT("BaseAccent"), TEXT("OwnTrouser"), TEXT("BaseTrouser")};
+	int32 PlaceOf(const int32 Colour) { return 3*Colour+(3*Colour >= CutAt)+(3*Colour+1 >= HatAt ? 3 : 0); } // (the haircut lies in between, and the hat before the trousers)
 
 	template <typename T> T* Asset(const FString& Package)
 	{
@@ -50,7 +52,7 @@ namespace
 
 int32 FSpaceFarCrowd::Asked()
 {
-	static const int32 Many = [] { int32 N = 0; FParse::Value(FCommandLine::Get(), TEXT("FarCrowd="), N); return FMath::Clamp(N, 0, 2000); }();
+	static const int32 Many = [] { int32 N = 300; FParse::Value(FCommandLine::Get(), TEXT("FarCrowd="), N); return FMath::Clamp(N, 0, 2000); }();
 	return Many;
 }
 
@@ -66,6 +68,12 @@ bool FSpaceFarCrowd::Begin(UWorld& World, const FVector& InUp, const TArray<FWay
 {
 	Ways = InWays; Up = InUp;
 	UMaterialInterface* Skin = Asset<UMaterialInterface>(TEXT("/Game/Characters/People/FarCrowd/M_StreetPeopleFar"));
+	// (Without the reduced figures each of them would be drawn as whole as somebody near by, three hundred of nineteen thousand triangles: then only if they are asked for.)
+	if (int32 Said = 0; Skin && !FPackageName::DoesPackageExist(FString(Reduced_())+TEXT("broker_tallmale")) && !FParse::Value(FCommandLine::Get(), TEXT("FarCrowd="), Said))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[far crowd] nobody: the reduced figures are not in this package"));
+		return false;
+	}
 	if (!Skin || Ways.IsEmpty()) { UE_LOG(LogTemp, Warning, TEXT("[far crowd] nobody: %s"), Skin ? TEXT("no street") : TEXT("its material is not in this package")); return false; }
 
 	// Each walks at the pace its loop was captured at, or the feet slide.
@@ -143,7 +151,7 @@ bool FSpaceFarCrowd::Begin(UWorld& World, const FVector& InUp, const TArray<FWay
 
 	static const TCHAR* const Roles[] = {TEXT("traveller"), TEXT("trader"), TEXT("mechanic"), TEXT("colonist"), TEXT("dock_master"), TEXT("engineer"), TEXT("merchant"), TEXT("pilot")};
 	constexpr int32 MostFigures = 96;
-	const bool bReduced = FPackageName::DoesPackageExist(TEXT("/Game/Characters/People/FarCrowd/SK_FarMid_broker_tallmale"));
+	const bool bReduced = FPackageName::DoesPackageExist(FString(Reduced_())+TEXT("broker_tallmale"));
 	TMap<FString, int32> Known;
 	FRandomStream Dice(7411);
 	double Room = 0.;
@@ -248,7 +256,7 @@ bool FSpaceFarCrowd::Begin(UWorld& World, const FVector& InUp, const TArray<FWay
 			if (Figures.Num() >= MostFigures) { continue; }
 			// The reduced copy where there is one; else the figure as it is, which is good enough to see whether this works at all.
 			const FString Reduced = Full.RightChop(Full.Find(TEXT("SK_StreetWear_"))+14);
-			USkeletalMesh* Mesh = Asset<USkeletalMesh>(TEXT("/Game/Characters/People/FarCrowd/SK_FarMid_")+Reduced);
+			USkeletalMesh* Mesh = Asset<USkeletalMesh>(FString(Reduced_())+Reduced);
 			if (!Mesh && !bReduced) { Mesh = Asset<USkeletalMesh>(Full); ++Whole; }
 			// One read of a clip is for all of them.
 			if (!Mesh || (!Builds.IsEmpty() && Mesh->GetRefSkeleton().GetRawBoneNum() != Builds[0].Joints.Num())) { Known.Add(Full, INDEX_NONE); continue; }
@@ -273,7 +281,7 @@ bool FSpaceFarCrowd::Begin(UWorld& World, const FVector& InUp, const TArray<FWay
 		One.Full = Full;
 		One.Is.Figure = *At; One.Is.Role = Trade; One.Is.Seed = static_cast<uint32>(Seed); One.Is.Tall = SpaceMetaHuman::BodyScale(Role, Seed);
 		// The colours come from the painter of the ordinary figures, so nobody changes clothes on the way here.
-		const float Plain[Numbers] = {.236f, .105f, .068f, .022f, .013f, .009f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
+		const float Plain[Numbers] = {.236f, .105f, .068f, .022f, .013f, .009f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f};
 		FMemory::Memcpy(One.Own, Plain, sizeof(Plain));
 		FString Cut = Full.RightChop(Full.Find(TEXT("SK_StreetWear_"))+14);
 		Cut.RemoveFromEnd(TEXT("_head02"));
@@ -393,7 +401,7 @@ bool FSpaceFarCrowd::InStep(const int32 Track, const FBody& Body, const double W
 
 double FSpaceFarCrowd::Until(const FVector& At) const
 {
-	static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("FarRush")); // (until a film has shown it better)
+	static const bool bOn = !FParse::Param(FCommandLine::Get(), TEXT("PriorFarRush"));
 	if (!bOn || !Eye.IsSet()) { return 1.e6; }
 	const FVector To_ = At-Eye.GetValue();
 	const double Off = To_.Size();
@@ -403,7 +411,7 @@ double FSpaceFarCrowd::Until(const FVector& At) const
 
 bool FSpaceFarCrowd::Rushes() const
 {
-	static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("FarRush"));
+	static const bool bOn = !FParse::Param(FCommandLine::Get(), TEXT("PriorFarRush"));
 	return bOn && EyeGoes.Size() > 250.;
 }
 
@@ -568,7 +576,7 @@ bool FSpaceFarCrowd::Swap(FPerson& Person, const double Seconds)
 	}
 	Person.At = Body.At; Person.Ahead = Body.Facing;
 	// Whoever runs leaves people behind who still count as near, and those ahead stayed plain for want of room: 36 of 36 were taken, and 30 figures stood nearer than 15 m.
-	static const bool bRush = FParse::Param(FCommandLine::Get(), TEXT("FarRush"));
+	static const bool bRush = !FParse::Param(FCommandLine::Get(), TEXT("PriorFarRush"));
 	const FVector Off_ = Body.At-Eye.GetValue();
 	const bool bPassed = bRush && bFull && EyeGoes.Size() > 250. && (EyeGoes.Dot(Off_) < 0. || Off_.SizeSquared() > FMath::Square(3200.)) && Town.Unseen(Body.At) && (!Openly() || Off_.SizeSquared() > FMath::Square(2500.));
 	if ((!bPassed && FVector::DistSquared(Body.At, Eye.GetValue()) < FarCm()*FarCm()) || !Body.bFree || Body.Speed < 60.) { return true; }
@@ -608,14 +616,17 @@ void FSpaceFarCrowd::KeepOff(const double Step_)
 	{
 		++Which;
 		if (Person.bLent || Person.bLost) { continue; }
-		if (Clean > 0. && (Which+Ticks)%6 == 0)
+		if ((Which+Ticks)%6 == 0)
 		{
-			if (const double Off = FVector::Dist(Person.At, Eye.GetValue()); Off < Clean)
+			if (const double Off = FVector::Dist(Person.At, Eye.GetValue()); Off < FMath::Max(Clean, 1500.))
 			{
 				const bool bHidden = Town.Hidden(Person.At, true);
-				if (!bHidden && Off < 1500. && !Town.Hidden(Person.At, false)) { PlainFor += 6.*Step_; Nearest = FMath::Min(Nearest, Off); }
+				if (!bHidden && Off < 1500. && !Town.Hidden(Person.At, false)) { PlainFor += 6.*Step_; Nearest = FMath::Min(Nearest, Off); Say(TEXT("PLAIN and close"), Person, 0., 0., 0.); }
+				// (Sent home as soon as a wall hid them, from 46 m on, they had nobody come in their place: at a run the street lay empty for ten seconds. Until one is all but there they can still be relieved. -PriorFarKeeps.)
+				static const bool bKeeps = !FParse::Param(FCommandLine::Get(), TEXT("PriorFarKeeps"));
+				const bool bWaits = Off >= Clean || (bKeeps && !Person.bCalled && Off > OpenlyCm+1.2*EyeGoes.Size());
 				// (Somebody on their way for them is waited for, if there is still the time.)
-				if (bHidden && (!Person.bCalled || (Off < OpenlyCm && Person.Since > 1.)))
+				if (bHidden && !bWaits && (!Person.bCalled || (Off < OpenlyCm && Person.Since > 1.)))
 				{
 					if (AActor* Who = Person.bCalled ? Person.Near.Get() : nullptr; IsValid(Who) && !Town.LetGo(*Who)) { continue; }
 					Person.bCalled = false; Person.Near.Reset(); Person.bLost = true; ++Cleared;
