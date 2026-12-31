@@ -185,7 +185,9 @@ void FSpaceQuarterPatrons::Update(ASpaceSite& Site)
 	// and half the row stood without a seller. They are at their stalls from as far off as anybody is put anywhere, and there may be twelve.)
 	static const bool bMoreSellers = FParse::Param(FCommandLine::Get(), TEXT("MoreSellers"));
 	constexpr int32 MostLook = 3, MostWork = 2;
-	const int32 MostSell = bMoreSellers ? 12 : 7;
+	// (Enough for those left behind to stay for whoever turns back, too.)
+	static const bool bAhead = !FParse::Param(FCommandLine::Get(), TEXT("PriorSellers"));
+	const int32 MostSell = bMoreSellers || bAhead ? 12 : 7;
 	constexpr double FrontsM = 32., FrontsGoneCm = 4200.;
 	const double SellersM = bMoreSellers ? SeenM : FrontsM;
 	const auto OnThisFloor = [&](const FVector& AtM) { return FMath::Abs((Site.ToWorld(AtM)-Eye).Dot(Site.GetActorUpVector())) < 330.; };
@@ -278,6 +280,72 @@ void FSpaceQuarterPatrons::Update(ASpaceSite& Site)
 		if (Lines.ContainsByPredicate([I](const FLine& Each) { return Each.Stop == I && !Each.In.IsEmpty(); })) { continue; } // (the next in line has it)
 		Nearby.Add({FMath::Abs(16.-Metres)-Facing*15.-(bStaff ? 8. : 0.), I});
 	}
+	// (-PriorSellers: the first shops one came to had all the sellers there may be, for those were let go only 110 m further on, and every counter
+	// down the street stood empty. They go along: whoever is left behind and out of sight makes room for the counter one is coming to.)
+	const FVector Tall_ = Site.GetActorUpVector(), Down_ = FVector::VectorPlaneProject(Ahead, Tall_).GetSafeNormal();
+	// What a seller there is worth to somebody who walks this way: on this street and not yet passed, best twenty metres on.
+	const auto Worth = [&](const FVector& At)
+	{
+		const FVector To = At-Eye;
+		const double Along = To.Dot(Down_)*.01, Side = FVector::VectorPlaneProject(To-Down_*To.Dot(Down_), Tall_).Size()*.01;
+		if (FMath::Abs(To.Dot(Tall_)) > 330.) { return -100.; }
+		return (Side < 13. ? 60. : 0.)-(Along < -4. ? 40.-2.*Along : FMath::Abs(Along-20.));
+	};
+	if (bAhead && bDay && !bArrived && Serving >= Most.Staffed)
+	{
+		FCollisionQueryParams Sight(FName(TEXT("SellerSight")), false, PC->GetPawn());
+		const FStop* Need = nullptr;
+		double Best = 20.;
+		for (const int32 P : Places) for (const int32 I : StopsOf.IsValidIndex(P) ? StopsOf[P] : TArray<int32>())
+		{
+			const FStop& Stop = Stops[I];
+			if (Stop.Use != EUse::Staff || !Free(Site, Stop) || (Shut.Contains(Stop.Slot) && Now < Shut[Stop.Slot])) { continue; }
+			const FVector At = Site.ToWorld(Stop.EntryM);
+			// (The cart before a shop is that shop's, see below.)
+			if (Here.ContainsByPredicate([&](const TWeakObjectPtr<ASpaceNpc>& Each) { return Each.IsValid() && Each->VisitPost != INDEX_NONE && FVector::DistSquared(Each->FloorAt, At) < 340.*340.; })) { continue; }
+			const double Mark = Worth(At), Off = FVector::Dist(At, Eye);
+			if (Mark <= Best || Off < 500. || Off > SeenM*100.) { continue; }
+			// (Only where they may be put now: nobody appears in plain sight.)
+			FSpaceSmartObjectClaim Info;
+			if (!Site.SmartObjects().GetSlotInfo(Stop.Slot, Info)) { continue; }
+			const auto Sees = [&](const double High) { return !Site.GetWorld()->LineTraceTestByChannel(Eye, Info.EntryStandWorldCm+Tall_*High, ECC_Visibility, Sight); };
+			if (Off < 5400. && (At-Eye).GetSafeNormal().Dot(Ahead) > .3 && (Sees(165.) || Sees(60.))) { continue; }
+			if (Plan->Ours(P) && !OnFloor(Site, Info.EntryStandWorldCm)) { Shut.Add(Stop.Slot, Now+(Off < 3000. ? 900. : 5.)); continue; }
+			Best = Mark; Need = &Stop;
+		}
+		int32 Goes = INDEX_NONE;
+		double Least = Best-30.;
+		for (int32 I = 0; Need && I < Here.Num(); ++I)
+		{
+			ASpaceNpc* Who = Here[I].Get();
+			if (!Who || Who->VisitPost == INDEX_NONE || Who->Mood != ASpaceNpc::EMood::Calm || Who->InFocus() || Who->InStreetTalk() || Who->bInDialogue || Who->IsAway()) { continue; }
+			const double Mark = Worth(Who->FloorAt), Off = FVector::Dist(Who->FloorAt, Eye);
+			if (Mark >= Least || Off < 900.) { continue; }
+			// (Whoever turns back after thirty metres finds the first shops as they were: on this street nobody goes nearer than 42 m, elsewhere only from behind a wall.
+			//  Nobody goes in plain sight, and nobody leaves a customer standing.)
+			const FVector To = Who->FloorAt-Eye;
+			const bool bHere = FMath::Abs(To.Dot(Tall_)) < 330. && FVector::VectorPlaneProject(To-Down_*To.Dot(Down_), Tall_).Size() < 1300.;
+			if (bHere && Off < 4200.) { continue; }
+			const auto Seen = [&](const double High) { return !Site.GetWorld()->LineTraceTestByChannel(Eye, Who->FloorAt+Tall_*High, ECC_Visibility, Sight); };
+			if ((Off < 4200. || To.GetSafeNormal().Dot(Ahead) > .3) && (Seen(165.) || Seen(90.))) { continue; }
+			const FStop* Has = Stops.FindByPredicate([&](const FStop& Each) { return Each.Slot == Who->VisitPost; });
+			if (Has && StopsOf[Has->Place].ContainsByPredicate([&](const int32 K) { return Stops[K].Use != EUse::Staff && !Free(Site, Stops[K]); })) { continue; }
+			Least = Mark; Goes = I;
+		}
+		if (Goes != INDEX_NONE)
+		{
+			ASpaceNpc* Who = Here[Goes].Get();
+			Who->ReleaseActiveSmartClaim();
+			Site.People.RemoveSingle(Who);
+			Here.RemoveAtSwap(Goes);
+			Who->Destroy();
+			--Serving;
+			// (The room is for that counter, not for whichever comes first by the old order.)
+			Nearby.RemoveAll([&](const FNearby& Each) { return Stops[Each.Stop].Use == EUse::Staff; });
+			for (const int32 I : StopsOf[Need->Place]) { if (&Stops[I] == Need) { Nearby.Add({-1.e6, I}); } }
+		}
+	}
+	else if (bAhead && !bArrived) { for (FNearby& Each : Nearby) { if (Stops[Each.Stop].Use == EUse::Staff) { Each.Rank = -100.-Worth(Site.ToWorld(Stops[Each.Stop].EntryM)); } } }
 	Nearby.Sort([](const FNearby& A, const FNearby& B) { return A.Rank < B.Rank; });
 	int32 Allow = bArrived ? 7 : 1, Tried = 0;
 	for (const FNearby& Next : Nearby)
@@ -297,7 +365,7 @@ void FSpaceQuarterPatrons::Update(ASpaceSite& Site)
 		// (The cart before a shop is that shop's: one of them sees to both.)
 		if (bStaff && Plan->Ours(Stop.Place) && Here.ContainsByPredicate([&](const TWeakObjectPtr<ASpaceNpc>& Each) { return Each.IsValid() && Each->VisitPost != INDEX_NONE && FVector::DistSquared(Each->FloorAt, Spot) < 340.*340.; })) { continue; }
 		// Nobody appears in plain sight. Behind a wall is not in sight.
-		if (!bPriorCap && !bArrived && Off < 3400. && FVector::DotProduct((Spot-Eye).GetSafeNormal(), Ahead) > .3)
+		if (!bPriorCap && !bArrived && Off < (bAhead && bStaff ? 5400. : 3400.) && FVector::DotProduct((Spot-Eye).GetSafeNormal(), Ahead) > .3)
 		{
 			const FVector Tall = Site.GetActorUpVector();
 			FCollisionQueryParams Sight(FName(TEXT("PatronSight")), false, PC->GetPawn());
