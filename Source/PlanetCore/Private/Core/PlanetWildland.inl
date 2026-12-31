@@ -10,6 +10,8 @@ struct TerrainModel::Wild {
     std::unique_ptr<const CreekTree> creeks; // where the tide drains a sheltered shore
     std::vector<Guard> guards;
     Neighbours near;
+    std::vector<Guard> homes; // everything built, for nearHillsAt
+    Neighbours homesNear;
     double lowM = 0.0, highM = 0.0;
     uint64_t serial = 0; // (which land an answer kept below belongs to)
 
@@ -27,7 +29,7 @@ struct TerrainModel::Wild {
         Kept& k = kept[next++ & 3u];
         k.dir = dir; k.wave = minWavelengthM; k.serial = serial;
         k.bent = natureBend(dir, p.radiusM, map->cellM(), p.seed, minWavelengthM);
-        k.land = map->at(k.bent, minWavelengthM);
+        k.land = map->at(k.bent, minWavelengthM, p.evenSeabed > 0.0 && p.sea);
         if (p.greatDunes > 0.0 && k.land.sandM > 0.3) {
             // The map lays sand by the height of a whole region, up the mountainsides in it too, and dunes on those look like corduroy.
             // What lies there counts as rock: just as high, but with its own ledges and gullies.
@@ -85,6 +87,25 @@ double jointedBlocks(const Vec3d& at, const Vec3d& dip, uint64_t seed, double fi
             });
         });
     });
+}
+
+// Rock where it stands bare and steep, broken along its joints into blocks of 15, 6 and 2.4 m, each proud or sunk: h with them on it, as strong as rocky says.
+double jointedRockAt(const NatureParams& n, const Vec3d& unitDir, double minWavelengthM, double rocky, double h) {
+    const double r = n.radiusM;
+    // (One turn for the whole world: over a region the joints keep their bearing, and elsewhere they meet the ground otherwise.)
+    const Vec3d a(0.8138, 0.4698, 0.3420), b(-0.5438, 0.8232, 0.1632), c = cross(a, b);
+    const Vec3d q = bentDirection(bentDirection(unitDir, r, 60.0, 5.0, n.seed + 24530u), r, 14.0, 1.5, n.seed + 24531u) * r;
+    const Vec3d turned(dot(q, a), dot(q, b), dot(q, c)), dip(0.30, -0.22, 0.12);
+    double wide = 15.0;
+    for (int i = 0; i < 3; ++i, wide *= 0.40) {
+        const double weight = terrainOctaveWeight(wide * 0.6, minWavelengthM);
+        if (weight <= 0.0) { break; }
+        // Longer along the beds than across them. In places the rock is whole, in others it falls apart.
+        const double loose = smoothstep(-0.28, 0.34, gradientNoise3(unitDir * (r / (4.2 * wide)), octaveSeed(n.seed + 24550u, i)));
+        const Vec3d wander(gradientNoise3(unitDir * (r / (1.7 * wide)), octaveSeed(n.seed + 24560u, i)), 0.0, gradientNoise3(unitDir * (r / (1.7 * wide)), octaveSeed(n.seed + 24570u, i)));
+        h += rocky * weight * loose * wide * (i == 0 ? 0.26 : 0.24) * jointedBlocks(wander * 0.34 + Vec3d(turned.x / (1.5 * wide), turned.y / wide, turned.z / (0.75 * wide)), dip, octaveSeed(n.seed + 24540u, i), minWavelengthM / (0.75 * wide), i == 0 ? 0.35 : 0.8);
+    }
+    return h;
 }
 
 // Ground that has stood long in flat layers breaks along them: a bench, a cliff, a slope of rubble, a bench.
@@ -158,6 +179,76 @@ double TerrainModel::wildAt(const Vec3d& unitDir) const {
     return share;
 }
 
+double TerrainModel::lifeAt(const Vec3d& unitDir) const {
+    const double wild = wildAt(unitDir);
+    if (!Nature || Nature->p.lifeToTowns <= 0.0 || wild >= 1.0) { return wild; }
+    for (const Site& site : Sites) {
+        if (!site.terraceField.rim) { continue; }
+        if (const double d = length(unitDir - site.dir) * Params.radiusM; d < 8000.0) {
+            const double R0 = Params.radiusM + site.heightM;
+            if (site.terraceField.rim->outside(dot(unitDir, site.east) * R0, dot(unitDir, site.north) * R0)) { return 1.0; }
+        }
+    }
+    return std::max(wild, 1.0 - smoothstep(0.02, 0.35, siteAt(unitDir)));
+}
+
+double TerrainModel::flowAt(const Vec3d& unitDir, const TerrainSample& sample) const {
+    const double flow = natureAt(unitDir, 0.0).flow;
+    return !Nature || Nature->p.lifeToTowns <= 0.0 ? flow : lerpd(static_cast<double>(sample.flowMask), flow, wildAt(unitDir));
+}
+
+double TerrainModel::fieldTreesAt(const Vec3d& unitDir) const {
+    const double all = Nature ? Nature->p.townFields : 0.0;
+    double chance = 0.0;
+    if (all <= 0.0) { return chance; }
+    for (const Site& site : Sites) {
+        if (site.gradeMode == ESiteGradeMode::TerracedCityField && !site.terraceField.weights.empty()) { continue; }
+        const double R = Params.radiusM, d = length(unitDir - site.dir) * R, own = site.radiusM + 0.4 * site.blendM, strip = clampd(0.5 * site.radiusM, 25.0, 60.0), clear = own + 2.0 * strip;
+        const double fields = all * (site.radiusM >= 100.0 ? 1.0 : 0.35);
+        if (d <= clear || d >= own + 2.0 * fields) { continue; }
+        // A field is no bare ring: a tree was left here and there, and hedges, broken by gaps, run along old boundaries.
+        const double line = std::fabs(gradientNoise3(unitDir * (R / 330.0), 8811u)), kept = smoothstep(0.02, 0.16, gradientNoise3(unitDir * (R / 190.0), 8812u));
+        chance = std::max(chance, (0.012 + 0.40 * kept * (1.0 - smoothstep(0.012, 0.034, line))) * smoothstep(clear, clear + 25.0, d));
+    }
+    return chance;
+}
+
+double TerrainModel::woodsClearOfTownAt(const Vec3d& unitDir) const {
+    double open = 1.0;
+    for (const Site& site : Sites) {
+        const double d = length(unitDir - site.dir) * Params.radiusM;
+        if (site.gradeMode == ESiteGradeMode::TerracedCityField && !site.terraceField.weights.empty()) {
+            // (A city's outline is no circle: it is felt for all round, near and farther.)
+            const double reach = site.terraceMaxReachM > 0.0 ? site.terraceMaxReachM : site.radiusM + 1.20 * site.blendM;
+            if (d > reach + 270.0) { continue; }
+            const double R0 = Params.radiusM + site.heightM, e = dot(unitDir, site.east) * R0, n = dot(unitDir, site.north) * R0;
+            int close = 0;
+            double near = 0.0;
+            for (int i = 0; i < 25; ++i) {
+                const double turn = i * kPi / 4.0, away = i == 24 ? 0.0 : i < 8 ? 60.0 : i < 16 ? 115.0 : 250.0, x = e + away * std::cos(turn), y = n + away * std::sin(turn);
+                double floor = 0.0, mask = 0.0;
+                const bool town = (sampleTerraceFieldAt(site.terraceField, x, y, floor, mask) && mask > 0.05) || (site.terraceField.rim && site.terraceField.rim->outside(x, y));
+                if (town && away < 100.0) { ++close; }
+                else if (town) { near += away < 200.0 ? 1.0 : 0.5; }
+            }
+            open = std::min(open, close > 0 ? 0.0 : 1.0 - std::min(near, 4.0) / 4.0);
+            if (site.terraceField.rim) { open = std::min(open, smoothstep(150.0, 240.0, site.terraceField.rim->toQuietPlace(e, n))); }
+            continue;
+        }
+        const double own = site.radiusM + 0.4 * site.blendM, strip = clampd(0.5 * site.radiusM, 25.0, 60.0);
+        if (d < own + 2.0 * strip) { open = std::min(open, smoothstep(own + strip, own + 2.0 * strip, d)); }
+        // People keep land open where they live: from the pad one looks over fields to the hills, not at a wall of trees. The edge comes and goes, and groves were left standing. (A single pad has a third of it.)
+        const double fields = Nature ? Nature->p.townFields * (site.radiusM >= 100.0 ? 1.0 : 0.35) : 0.0;
+        if (fields > 0.0 && d < own + 2.0 * fields) {
+            const double R = Params.radiusM;
+            const double edge = own + fields * (1.0 + 0.55 * gradientNoise3(unitDir * (R / 460.0), 8801u) + 0.32 * gradientNoise3(unitDir * (R / 170.0), 8802u) + 0.14 * gradientNoise3(unitDir * (R / 62.0), 8804u));
+            const double field = smoothstep(edge - 45.0, edge + 45.0, d), grove = smoothstep(0.24, 0.34, gradientNoise3(unitDir * (R / 240.0), 8803u)) * smoothstep(own + 2.0 * strip, own + 2.0 * strip + 60.0, d);
+            open = std::min(open, std::max(field, grove));
+        }
+    }
+    return open;
+}
+
 std::shared_ptr<const Hydrology> TerrainModel::layRivers(const NatureMap& map, double radiusM, uint32_t seed, bool priorRivers, double loops) {
     HydrologyParams water;
     water.radiusM = radiusM;
@@ -196,6 +287,15 @@ void TerrainModel::setNature(std::shared_ptr<const NatureMap> map, const NatureP
     // (Where the world has grown, the older land reaches exactly as far as its charts.)
     if (Built) { for (const Charts::Chart& c : Built->list) { guard(c.dir, c.nearM, c.farM - c.nearM); } }
     for (size_t g = 0; g < wild->guards.size(); ++g) { wild->near.add(wild->guards[g].dir, wild->guards[g].farM / Params.radiusM, g); }
+    if (params.nearHills > 0.0 && isArdenSurvey(Params)) {
+        for (const auto& place : kArdenPlaces) {
+            // (The margin beyond the last thing built: a town's paths and pads, the ships' way in.)
+            const Vec3d dir = normalized(Vec3d(place.x, place.y, place.z));
+            const double nearM = place.reachM + (place.reachM > 3000.0 ? 250.0 : 350.0), farM = nearM + (place.reachM > 3000.0 || place.reachM > 180.0 ? 3600.0 : 2200.0);
+            wild->homes.push_back({dir, 0.0, 0.0, nearM, farM});
+            wild->homesNear.add(dir, 1.4 * farM / Params.radiusM, wild->homes.size() - 1);
+        }
+    }
     if (params.shores > 0.0 && params.sea) { wild->creeks = std::make_unique<const CreekTree>(Params.radiusM, params.seed + 27620u, 620.0, [map = wild->map](const Vec3d& at) { return map->at(at, 300.0).heightM; }); }
     wild->rivers = rivers && rivers->laidFor(Params.radiusM, Params.seed, params.priorRivers, params.priorRivers ? 0.0 : params.riverLoops) ? std::move(rivers) : layRivers(*wild->map, Params.radiusM, Params.seed, params.priorRivers, params.riverLoops);
     const double spare = 420.0 + params.draaM + params.duneM;
@@ -213,7 +313,7 @@ double TerrainModel::canyonRegion(const Vec3d& dir, const NatureSample& m) const
     return regionOf(n, dir, n.canyons, 27601u) * (1.0 - smoothstep(14.0, 45.0, m.sandM)) * (1.0 - smoothstep(0.10, 0.24, m.rugged));
 }
 
-TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWavelengthM, NatureSample& m, Vec3d& bent) const {
+TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWavelengthM, NatureSample& m, Vec3d& bent, bool evenGullies, bool evenCrests) const {
     const TerrainParams& p = Params;
     const NatureParams& n = Nature->p;
     const double r = p.radiusM;
@@ -225,9 +325,9 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
     const bool sea = n.sea;
     NatureMap::Crest edge;
     if (n.crestM > 0.0) {
-        const double sharp = smoothstep(0.05, 0.16, m.rugged) * (1.0 - smoothstep(4.0, 45.0, m.sandM)) * terrainOctaveWeight(1.6 * n.crestM, minWavelengthM) * (sea ? smoothstep(20.0, 120.0, h) : 1.0);
+        const double sharp = smoothstep(0.05, 0.16, m.rugged) * (1.0 - smoothstep(4.0, 45.0, m.sandM)) * (evenCrests ? 1.0 : terrainOctaveWeight(1.6 * n.crestM, minWavelengthM)) * (sea ? smoothstep(20.0, 120.0, h) : 1.0);
         if (sharp > 0.0) {
-            edge = Nature->map->crestAt(bent, n.crestM, std::max(1.5, 1.5 * minWavelengthM));
+            edge = Nature->map->crestAt(bent, n.crestM, std::max(1.5, (evenCrests ? n.evenCrests : 1.5) * minWavelengthM)); // (rounder and rounder until nothing is left of it: no weight is needed)
             h += sharp * edge.liftM;
             edge.sure = saturate(8.0 * edge.sure * sharp);
             if (edge.sure > 0.0) {
@@ -265,10 +365,17 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
         double wavelength = n.gullyWavelengthM;
         for (int i = 0; i < 5; ++i) {
             const double weight = terrainOctaveWeight(wavelength * 0.22, minWavelengthM);
-            if (weight <= 0.0) { break; }
+            const double plain = evenGullies && weight < 1.0 ? std::max(weight, terrainOctaveWeight(wavelength * 0.80, minWavelengthM)) : weight; // (as waves without their sharp ribs)
+            if (weight <= 0.0 && !evenGullies) { break; }
             const Vec3d across = cross(unitDir, uphill);
             const double steepness = length(across);
             const Vec3d wave = across * (1.35 / (steepness + 0.12));
+            if (weight < 1.0 && evenGullies) {
+                // What this size takes off the land on average where nothing of it is drawn. (Measured over all Arden: ribs = .91 waves - .183, and the waves' mean by how level the ground lies.)
+                const double level = gullyAgreement(wave), most = n.gullyDepth * wavelength * std::min(0.9, steepness) * steepShare * (1.0 - edge.sure * (1.0 - smoothstep(0.0, 0.30 * wavelength, edge.offM)));
+                carved += most * (1.0 - plain) * (0.91 * std::min(1.0, 1.18 * level * level * level) - 0.183 - level);
+                if (plain <= 0.0) { wavelength *= 0.5; continue; }
+            }
             const Vec3d wander = bentDirection(unitDir, r, wavelength * 1.7, wavelength * 0.24, octaveSeed(n.seed + 24100u, i));
             const GullySample g = gullyWaves(wander * (r / wavelength), wave, octaveSeed(n.seed + 24200u, i));
             const double agreement = gullyAgreement(wave);
@@ -279,6 +386,11 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
             const double ends = 1.0 - edge.sure * (1.0 - smoothstep(0.0, 0.30 * wavelength, edge.offM));
             const double amplitude = n.gullyDepth * wavelength * std::min(0.9, steepness) * weight * steepShare * ends;
             carved += amplitude * (pinched - agreement);
+            if (plain > weight) {
+                const double more = n.gullyDepth * wavelength * std::min(0.9, steepness) * (plain - weight) * steepShare * ends;
+                carved += more * (0.91 * g.value - 0.183 - agreement);
+                uphill = uphill + g.change * (0.6 * more / wavelength);
+            }
             uphill = uphill + g.change * (0.6 * amplitude / wavelength); // the whole of it curls the finer ones into leaves
             if (i < 3) { crest = std::max(crest, weight * smoothstep(0.35, 0.95, pinched) * steepShare); }
             wavelength *= 0.5;
@@ -316,19 +428,7 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
         const double rocky = worth(bare * dry * smoothstep(0.16, 0.36, slope) * smoothstep(0.44, 0.86, length(uphill) + 0.42 * ribs)
                            * lerpd(0.30, 1.0, smoothstep(-0.30, 0.10, gradientNoise3(unitDir * (r / 2600.0), n.seed + 24520u))));
         if (rocky > 0.0) {
-            // (One turn for the whole world: over a region the joints keep their bearing, and elsewhere they meet the ground otherwise.)
-            const Vec3d a(0.8138, 0.4698, 0.3420), b(-0.5438, 0.8232, 0.1632), c = cross(a, b);
-            const Vec3d q = bentDirection(bentDirection(unitDir, r, 60.0, 5.0, n.seed + 24530u), r, 14.0, 1.5, n.seed + 24531u) * r;
-            const Vec3d turned(dot(q, a), dot(q, b), dot(q, c)), dip(0.30, -0.22, 0.12);
-            double wide = 15.0;
-            for (int i = 0; i < 3; ++i, wide *= 0.40) {
-                const double weight = terrainOctaveWeight(wide * 0.6, minWavelengthM);
-                if (weight <= 0.0) { break; }
-                // Longer along the beds than across them. In places the rock is whole, in others it falls apart.
-                const double loose = smoothstep(-0.28, 0.34, gradientNoise3(unitDir * (r / (4.2 * wide)), octaveSeed(n.seed + 24550u, i)));
-                const Vec3d wander(gradientNoise3(unitDir * (r / (1.7 * wide)), octaveSeed(n.seed + 24560u, i)), 0.0, gradientNoise3(unitDir * (r / (1.7 * wide)), octaveSeed(n.seed + 24570u, i)));
-                h += rocky * weight * loose * wide * (i == 0 ? 0.26 : 0.24) * jointedBlocks(wander * 0.34 + Vec3d(turned.x / (1.5 * wide), turned.y / wide, turned.z / (0.75 * wide)), dip, octaveSeed(n.seed + 24540u, i), minWavelengthM / (0.75 * wide), i == 0 ? 0.35 : 0.8);
-            }
+            h = jointedRockAt(n, unitDir, minWavelengthM, rocky, h);
         }
     }
 
@@ -459,12 +559,12 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
 }
 
 // The river's own work, narrow, since the map already holds its valley.
-TerrainSample TerrainModel::sampleWild(const Vec3d& unitDir, double minWavelengthM) const {
+TerrainSample TerrainModel::sampleWild(const Vec3d& unitDir, double minWavelengthM, bool evenGullies, bool evenCrests) const {
     const TerrainParams& p = Params;
     const double r = p.radiusM;
     NatureSample m;
     Vec3d bent;
-    const Land land = wildLandAt(unitDir, minWavelengthM, m, bent);
+    const Land land = wildLandAt(unitDir, minWavelengthM, m, bent, evenGullies, evenCrests);
     TerrainSample s;
     s.landness = land.landness;
     s.mountain = land.mountain;
@@ -498,7 +598,7 @@ TerrainSample TerrainModel::sampleWild(const Vec3d& unitDir, double minWavelengt
     }
     const double lake = Nature->map->lakeAt(bent);
     if (height > 0.0) {
-        if (const double hill = hillsAt(Nature->p, unitDir, m, river.clear, minWavelengthM); hill != 0.0) { height += hill * Nature->map->clearOfLakes(bent); }
+        if (const double hill = hillsAt(Nature->p, unitDir, m, Nature->p.downs > 0.0 ? std::min(river.clear, river.room) : river.clear, minWavelengthM); hill != 0.0) { height += hill * Nature->map->clearOfLakes(bent); }
     }
     double gorge = 0.0;
     // A river lies lowest in its valley. Where a gully or a terrace has cut deeper beside it, the floor is laid up again (gravel
@@ -662,19 +762,203 @@ TerrainSample TerrainModel::sampleWild(const Vec3d& unitDir, double minWavelengt
     return s;
 }
 
-TerrainSample TerrainModel::sampleBuilt(const Vec3d& unitDir, double minWavelengthM) const {
+TerrainSample TerrainModel::sampleBuilt(const Vec3d& unitDir, double minWavelengthM, bool drawn) const {
     Vec3d then;
     const double share = chartAt(unitDir, then);
-    if (share <= 0.0) { return sampleOlder(unitDir, minWavelengthM, *this, unitDir); }
-    const TerrainSample was = Built->land->sampleOlder(then, minWavelengthM, *this, unitDir);
-    return share >= 1.0 ? was : passOver(was, sampleOlder(unitDir, minWavelengthM, *this, unitDir), 1.0 - share, Params.living);
+    if (share <= 0.0) { return sampleOlder(unitDir, minWavelengthM, *this, unitDir, drawn); }
+    const TerrainSample was = Built->land->sampleOlder(then, minWavelengthM, *this, unitDir, drawn);
+    return share >= 1.0 ? was : passOver(was, sampleOlder(unitDir, minWavelengthM, *this, unitDir, drawn), 1.0 - share, Params.living);
 }
 
-TerrainSample TerrainModel::sampleAt(const Vec3d& unitDir, double minWavelengthM) const {
+// Judged by a point's own height, hills stopped at every sea cliff and mountain wall with a step of up to 59 m. So from a net, 500 m from knot to knot: each looks about
+// itself in two rings, and what lies between is their mean. Each thread keeps those it has asked for; whoever asks, a knot gives the same answer.
+double TerrainModel::nearHillsRoom(const Vec3d& unitDir) const {
+    struct Kept { uint64_t of = 0, key = 0; float room = 0.0f; };
+    static thread_local std::vector<Kept> kept(8192);
+    const double r = Params.radiusM; const int n = static_cast<int>(r * (kPi / 2.0) / 500.0);
+    const auto knot = [&](int face, int i, int j) {
+        const uint64_t key = (static_cast<uint64_t>(face) << 48) | (static_cast<uint64_t>(i) << 24) | static_cast<uint64_t>(j);
+        const uint64_t slot = mix64(key) & 8191u;
+        if (kept[slot].of != Nature->serial || kept[slot].key != key) {
+            const Vec3d at = faceUvToDirection(face, -1.0 + 2.0 * i / n, -1.0 + 2.0 * j / n), east = normalized(cross(std::fabs(at.z) < 0.9 ? Vec3d(0, 0, 1) : Vec3d(1, 0, 0), at)), north = cross(at, east);
+            double land = 0.0, steep = 0.0;
+            for (int q = 0; q < 13; ++q) {
+                const double a = q * 1.0471975512, away = (q == 0 ? 0.0 : (q < 7 ? 330.0 : 700.0)) / r;
+                const TerrainSample s = sampleBuilt(normalized(at + (east * std::cos(a) + north * std::sin(a)) * away), 300.0);
+                land += smoothstep(1.0, 5.0, s.heightM) / 13.0; steep += s.mountain / 13.0;
+            }
+            kept[slot].of = Nature->serial; kept[slot].key = key; kept[slot].room = static_cast<float>(smoothstep(0.52, 1.0, land) * (1.0 - smoothstep(0.18, 0.62, steep)));
+        }
+        return static_cast<double>(kept[slot].room);
+    };
+    const FaceUv at = directionToFaceUv(unitDir);
+    const double x = clampd((at.u + 1.0) * 0.5 * n, 0.0, n - 1.0e-6), y = clampd((at.v + 1.0) * 0.5 * n, 0.0, n - 1.0e-6);
+    const int i = static_cast<int>(x), j = static_cast<int>(y); const double u = x - i, v = y - j, su = u * u * (3.0 - 2.0 * u), sv = v * v * (3.0 - 2.0 * v);
+    return lerpd(lerpd(knot(at.face, i, j), knot(at.face, i + 1, j), su), lerpd(knot(at.face, i, j + 1), knot(at.face, i + 1, j + 1), su), sv);
+}
+
+// How far the last thing built, the water and the end of the low ground are.
+void TerrainModel::hillGround(const Vec3d& unitDir, float& heightM, float& waterM, float& homeM, float& bankM, float& room) const {
+    const TerrainSample older = sampleBuilt(unitDir, 60.0); double home = 1.0e6, bank = 700.0, lake = -1.0e9;
+    if (Nature) { for (const auto& g : Nature->homes) { home = std::min(home, length(unitDir - g.dir) * Params.radiusM - g.nearM); } }
+    if (Vec3d then; chartAt(unitDir, then) > 0.5) { bank = Built->land->Water.bankWithinM(then, bank, &lake, older.heightM); } else if (Water.isBuilt()) { bank = Water.bankWithinM(unitDir, bank, &lake, older.heightM); }
+    if (older.heightM < lake + 1.5) { bank = 0.0; } // (puddles lie beyond a lake's shore wherever the ground is lower than the lake)
+    // (Pools of a few metres fall between the knots of the net, and hollows hold a river's water hundreds of metres from it: the ground between the knots is asked too.)
+    if (bank > 0.0 && home > 0.0) {
+        const Vec3d east = normalized(cross(Vec3d(0.0, 0.0, 1.0), unitDir)), north = cross(unitDir, east);
+        for (int k = 0; k < 49 && bank > 0.0; ++k) { const TerrainSample s = sampleBuilt(normalized(unitDir * Params.radiusM + east * ((k % 7 - 3) * 8.0) + north * ((k / 7 - 3) * 8.0)), 12.0); if (s.underWater() || s.heightM < lake + 1.0) { bank = 0.0; } }
+    }
+    heightM = static_cast<float>(older.heightM); waterM = static_cast<float>(older.waterHeightM); homeM = static_cast<float>(home); bankM = static_cast<float>(bank); room = static_cast<float>(nearHillsRoom(unitDir));
+}
+
+// Woods where hill farmers left them: in the gullies and on the steep flanks, on some of the knolls, seldom on the good flat ground; whole hills stay bare.
+double TerrainModel::hillWoodAt(const Vec3d& unitDir, double& ragged) const {
+    ragged = 0.0;
+    if (!Nature || Nature->p.nearHills <= 0.0 || Nature->homes.empty() || !Nature->map->hills()) { return 0.0; }
+    double open = 1.0; const double r = Params.radiusM;
+    for (const uint16_t k : Nature->homesNear.at(unitDir)) { open = std::min(open, smoothstep(0.0, 300.0, length(unitDir - Nature->homes[k].dir) * r - Nature->homes[k].nearM)); }
+    ragged = open;
+    const CarvedHills& hills = *Nature->map->hills(); const double high = hills.at(unitDir, r);
+    if (open <= 0.0 || high < 2.0) { return 0.0; }
+    const Vec3d east = normalized(cross(Vec3d(0.0, 0.0, 1.0), unitDir)), north = cross(unitDir, east); const double d = 110.0 / r;
+    const double e = hills.at(normalized(unitDir + east * d), r), w = hills.at(normalized(unitDir - east * d), r), n = hills.at(normalized(unitDir + north * d), r), s = hills.at(normalized(unitDir - north * d), r);
+    const double hollow = clampd((0.25 * (e + w + n + s) - high) / 5.0, -1.0, 1.0), steep = std::hypot(e - w, n - s) / 220.0; const uint32_t seed = Params.seed + 7400u;
+    const double torn = 0.62 * gradientNoise3(unitDir * (r / 540.0), seed) + 0.40 * gradientNoise3(unitDir * (r / 210.0), seed + 1u) + 0.30 * gradientNoise3(unitDir * (r / 78.0), seed + 2u) + 0.20 * gradientNoise3(unitDir * (r / 31.0), seed + 3u);
+    const double country = smoothstep(-0.22, 0.16, gradientNoise3(unitDir * (r / 3100.0), seed + 4u)), crowned = smoothstep(0.02, 0.22, gradientNoise3(unitDir * (r / 1700.0), seed + 5u));
+    const double gully = smoothstep(0.05, 0.50, 0.55 * hollow + 1.5 * steep + 0.9 * torn - 0.12), knoll = crowned * smoothstep(0.10, 0.55, -0.7 * hollow + 1.1 * torn);
+    return open * smoothstep(2.0, 11.0, high) * std::max(gully * lerpd(0.35, 1.0, country), knoll);
+}
+
+double TerrainModel::nearHillsAt(const Vec3d& unitDir, const TerrainSample& older) const {
+    if (!Nature || Nature->p.nearHills <= 0.0 || Nature->homes.empty() || !Nature->map->hills() || older.heightM <= 0.0 || older.underWater()) { return 0.0; }
+    double high = Nature->p.nearHills * Nature->map->hills()->at(unitDir, Params.radiusM);
+    if (high <= 0.0) { return 0.0; }
+    // The map keeps off all of this by itself; between its knots a metre of it could still lie on a road or in a brook.
+    for (const uint16_t k : Nature->homesNear.at(unitDir)) {
+        const double d = length(unitDir - Nature->homes[k].dir) * Params.radiusM - Nature->homes[k].nearM;
+        if (d <= 0.0) { return 0.0; }
+        high *= smoothstep(0.0, 160.0, d);
+    }
+    double bank = 700.0, lake = -1.0e9;
+    if (Vec3d then; chartAt(unitDir, then) > 0.5) { bank = Built->land->Water.bankWithinM(then, bank, &lake, older.heightM); }
+    else if (Water.isBuilt()) { bank = Water.bankWithinM(unitDir, bank, &lake, older.heightM); }
+    // (Only at the lake's own level. Reaching two metres up, it cut pits into dry ground a little above a lake hundreds of metres away: every dip of a decimetre there cost the hill two thirds of a metre.)
+    return high * smoothstep(6.0, 60.0, bank) * smoothstep(0.05, 0.6, older.heightM - lake);
+}
+
+// From a net of heights 90 m apart, each the ground over 200 m, with a smooth curve laid through them: its rise turns evenly, and gullies that follow it have no corners. Each thread keeps what it has asked for.
+Vec3d TerrainModel::nearRiseAt(const Vec3d& unitDir) const {
+    struct Kept { uint64_t of = 0, key = 0; double high = 0.0; };
+    static thread_local std::vector<Kept> kept(16384);
+    const double r = Params.radiusM; const int n = static_cast<int>(r * (kPi / 2.0) / 90.0);
+    const FaceUv at = directionToFaceUv(unitDir);
+    const double x = clampd((at.u + 1.0) * 0.5 * n, 1.0, n - 1.0), y = clampd((at.v + 1.0) * 0.5 * n, 1.0, n - 1.0);
+    const int i = static_cast<int>(std::floor(x + 0.5)), j = static_cast<int>(std::floor(y + 0.5)); const double u = x - i, v = y - j;
+    const double wu[3] = {0.5 * (0.5 - u) * (0.5 - u), 0.75 - u * u, 0.5 * (0.5 + u) * (0.5 + u)}, wv[3] = {0.5 * (0.5 - v) * (0.5 - v), 0.75 - v * v, 0.5 * (0.5 + v) * (0.5 + v)}, du[3] = {u - 0.5, -2.0 * u, u + 0.5}, dv[3] = {v - 0.5, -2.0 * v, v + 0.5};
+    const auto place = [&](double a, double b) { return faceUvToDirection(at.face, -1.0 + 2.0 * a / n, -1.0 + 2.0 * b / n); };
+    double alongU = 0.0, alongV = 0.0;
+    for (int b = 0; b < 3; ++b) {
+        for (int a = 0; a < 3; ++a) {
+            const uint64_t p = static_cast<uint64_t>(i + a - 1), q = static_cast<uint64_t>(j + b - 1), key = (static_cast<uint64_t>(at.face) << 48) | (p << 24) | q;
+            Kept& k = kept[mix64(key) & 16383u];
+            if (k.of != Nature->serial || k.key != key) {
+                const Vec3d dir = place(static_cast<double>(p), static_cast<double>(q));
+                const TerrainSample s = sampleBuilt(dir, 200.0);
+                k.high = s.heightM + nearHillsAt(dir, s); k.key = key; k.of = Nature->serial;
+            }
+            alongU += du[a] * wv[b] * k.high; alongV += wu[a] * dv[b] * k.high;
+        }
+    }
+    const Vec3d eu = (place(x + 0.5, y) - place(x - 0.5, y)) * r, ev = (place(x, y + 0.5) - place(x, y - 0.5)) * r;
+    const double uu = dot(eu, eu), vv = dot(ev, ev), uv = dot(eu, ev), d = uu * vv - uv * uv;
+    return eu * ((alongU * vv - alongV * uv) / d) + ev * ((alongV * uu - alongU * uv) / d);
+}
+
+// The older land was made before the open country had its ground, and seventy kilometres round every settlement its slopes lay smooth: between 5 and 100 m across a quarter to a thirtieth of the
+// relief there is elsewhere, so that a hillside was only painted (measured along a flight from Valehaven, 29 December). It keeps its hills, roads and waters; what is laid on them here is the same as in
+// wildLandAt, only the gullies wider than 250 m are left out, which would move the hills themselves.
+void TerrainModel::nearReliefAt(const Vec3d& unitDir, double minWavelengthM, bool evenGullies, TerrainSample& ground) const {
+    if (!Nature || Nature->p.nearRelief <= 0.0 || Nature->homes.empty() || ground.heightM <= 1.0 || ground.underWater() || minWavelengthM > 260.0) { return; }
+    const NatureParams& n = Nature->p; const double r = Params.radiusM;
+    double room = n.nearRelief * smoothstep(1.0, 9.0, ground.heightM);
+    for (const uint16_t k : Nature->homesNear.at(unitDir)) {
+        const double d = length(unitDir - Nature->homes[k].dir) * r - Nature->homes[k].nearM;
+        if (d <= 0.0) { return; }
+        room *= smoothstep(0.0, 500.0, d);
+    }
+    double bank = 150.0, lake = -1.0e9;
+    if (Vec3d then; chartAt(unitDir, then) > 0.5) { bank = Built->land->Water.bankWithinM(then, bank, &lake, ground.heightM); }
+    else if (Water.isBuilt()) { bank = Water.bankWithinM(unitDir, bank, &lake, ground.heightM); }
+    room *= smoothstep(8.0, 140.0, bank) * smoothstep(0.3, 5.0, ground.heightM - lake);
+    if (room <= 0.0) { return; }
+    Vec3d bent;
+    NatureSample m = Nature->mapAt(unitDir, minWavelengthM, bent);
+    m.uphill = nearRiseAt(unitDir); m.heightM = ground.heightM; m.sandM = 0.0; m.flow = 0.0; m.alluvium = 0.0; m.rugged = 0.0;
+    const double slope = length(m.uphill), steepShare = room * smoothstep(0.05, 0.26, slope);
+    double carved = 0.0, crest = 0.0, raise = 0.0;
+    Vec3d uphill = m.uphill;
+    if (steepShare > 0.0) {
+        // (No two slopes alike: each size of gully has its own country where it runs deep and another where it is missing, and here and there a whole slope stays smooth. All as strong everywhere they stood
+        // side by side like the teeth of a comb.)
+        const auto patch = [&](double wide, uint32_t salt) { return gradientNoise3(unitDir * (r / wide), n.seed + 24600u + salt) + 0.5 * gradientNoise3(unitDir * (r / (0.37 * wide)), n.seed + 24620u + salt); };
+        const double carvedLand = smoothstep(-0.34, 0.16, patch(2300.0, 0u));
+        double wavelength = 245.0;
+        for (int i = 2; i < 6; ++i, wavelength *= 0.5) {
+            const double weight = terrainOctaveWeight(wavelength * 0.22, minWavelengthM), plain = evenGullies ? std::max(weight, terrainOctaveWeight(wavelength * 0.80, minWavelengthM)) : weight;
+            const Vec3d across = cross(unitDir, uphill);
+            const double steepness = length(across), most = n.gullyDepth * wavelength * std::min(0.9, steepness) * steepShare * carvedLand * lerpd(0.12, i < 4 ? 1.70 : 0.90, smoothstep(-0.26, 0.32, patch(5.2 * wavelength + 260.0, static_cast<uint32_t>(i))));
+            const Vec3d wave = across * (1.35 / (steepness + 0.12));
+            const double agreement = gullyAgreement(wave);
+            if (evenGullies) { carved += most * (1.0 - plain) * (0.91 * std::min(1.0, 1.18 * agreement * agreement * agreement) - 0.183 - agreement); }
+            if (plain <= 0.0) { continue; }
+            const GullySample g = gullyWaves(bentDirection(unitDir, r, wavelength * 2.1, wavelength * 0.42, octaveSeed(n.seed + 24100u, i)) * (r / wavelength), wave, octaveSeed(n.seed + 24200u, i));
+            const double root = (std::sqrt(saturate(0.5 - 0.5 * g.value) + 0.004) - 0.0632455532) / 0.9387524488, pinched = lerpd(g.value, 1.0 - 2.0 * root, 0.55);
+            carved += most * (weight * (pinched - agreement) + (plain - weight) * (0.91 * g.value - 0.183 - agreement));
+            uphill = uphill + g.change * (1.1 * most * plain / wavelength); // (the smaller ones run down into the larger)
+            if (i < 5) { crest = std::max(crest, weight * smoothstep(0.35, 0.95, pinched) * steepShare); }
+        }
+        raise += carved;
+        if (const double broken = worth(steepShare * smoothstep(0.18, 0.55, slope) * (0.55 + 0.45 * crest)); broken > 0.0) {
+            double wide = 190.0 * 0.47, much = 0.11, carry = 1.0;
+            for (int i = 1; i < 5; ++i, wide *= 0.47) {
+                const double weight = terrainOctaveWeight(wide, minWavelengthM);
+                if (weight <= 0.0) { break; }
+                const double rib = 1.0 - std::fabs(gradientNoise3(unitDir * (r / wide) + Vec3d(3.7 * i, 1.9 * i, 5.3 * i), octaveSeed(n.seed + 24400u, i))), sharp = rib * rib;
+                raise += broken * weight * much * wide * carry * (sharp - 0.62);
+                carry = lerpd(1.0, clampd(sharp * 1.5, 0.0, 1.3), 0.7);
+            }
+        }
+        if (terrainOctaveWeight(9.0, minWavelengthM) > 0.0) {
+            const double ribs = gradientNoise3(unitDir * (r / 38.0), n.seed + 24510u);
+            const double rocky = worth(room * smoothstep(0.20, 0.42, slope) * smoothstep(0.44, 0.86, length(uphill) + 0.42 * ribs) * lerpd(0.30, 1.0, smoothstep(-0.30, 0.10, gradientNoise3(unitDir * (r / 2600.0), n.seed + 24520u))));
+            if (rocky > 0.0) { raise = jointedRockAt(n, unitDir, minWavelengthM, rocky, raise); }
+        }
+    }
+    if (n.bumps > 0.0 && minWavelengthM < 130.0) { // (on slopes only: level meadow and pasture keep the gentle ground they have)
+        if (const double much = room * n.bumps * smoothstep(0.07, 0.17, slope) * (1.0 - smoothstep(0.16, 0.40, slope)); much > 0.0) { Landform what; raise += bumpsAt(n, unitDir, m, 0.0, much, minWavelengthM, what); }
+    }
+    // (No gully reaches down to the sea or to a water near by: it runs out above it.)
+    if (raise < 0.0) { const double most = 0.6 * (ground.heightM - std::max({0.0, lake, ground.waterHeightM})); raise = -most * (1.0 - std::exp(raise / most)); }
+    ground.heightM += raise;
+    ground.flowMask = std::max(ground.flowMask, static_cast<float>(0.8 * steepShare * saturate(-carved / 9.0)));
+    ground.wearMask = std::max(ground.wearMask, static_cast<float>(0.75 * crest));
+    ground.stampWeight = std::max(ground.stampWeight, static_cast<float>(steepShare));
+}
+
+double TerrainModel::carvedAt(const Vec3d& unitDir) const { return Nature && Nature->p.nearHills > 0.0 && !Nature->homes.empty() && Nature->map->hills() ? Nature->p.nearHills * Nature->map->hills()->at(unitDir, Params.radiusM) : 0.0; }
+
+TerrainSample TerrainModel::sampleAt(const Vec3d& unitDir, double minWavelengthM) const { return sampleWhole(unitDir, minWavelengthM, false); }
+TerrainSample TerrainModel::sampleDrawn(const Vec3d& unitDir, double minWavelengthM) const { return sampleWhole(unitDir, minWavelengthM, Nature && (Nature->p.wholeBluffs > 0.0 || Nature->p.evenGullies > 0.0 || Nature->p.evenCrests > 0.0)); }
+
+TerrainSample TerrainModel::sampleWhole(const Vec3d& unitDir, double minWavelengthM, bool drawn) const {
     const double wild = wildAt(unitDir);
-    if (wild <= 0.0) { return sampleBuilt(unitDir, minWavelengthM); }
-    const TerrainSample a = sampleWild(unitDir, minWavelengthM);
-    return wild >= 1.0 ? a : passOver(sampleBuilt(unitDir, minWavelengthM), a, wild, Params.living && Nature->p.sea);
+    const bool even = drawn && Nature->p.evenGullies > 0.0, crests = drawn && Nature->p.evenCrests > 0.0;
+    if (wild >= 1.0) { return sampleWild(unitDir, minWavelengthM, even, crests); }
+    TerrainSample older = sampleBuilt(unitDir, minWavelengthM, drawn && Nature && Nature->p.wholeBluffs > 0.0);
+    older.heightM += nearHillsAt(unitDir, older);
+    if (Nature && Nature->p.nearRelief > 0.0) { nearReliefAt(unitDir, minWavelengthM, even, older); }
+    if (wild <= 0.0) { return older; }
+    return passOver(older, sampleWild(unitDir, minWavelengthM, even, crests), wild, Params.living && Nature->p.sea);
 }
 
 // Between two lands: heights pass from one to the other, and water that only one of them has sinks away.

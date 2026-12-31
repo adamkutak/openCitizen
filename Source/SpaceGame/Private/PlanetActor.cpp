@@ -1,5 +1,6 @@
 #include "PlanetActor.h"
 #include "PlanetSizes.h"
+#include "PlanetBundle.h"
 #include <algorithm>
 #include "Async/ParallelFor.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -537,6 +538,8 @@ struct FPlanetPatch
 	bool bCoarse = false;   // its middle is no finer than its edge yet
 	bool bWhole = false;    // all of it as fine as it will be, for a patch that stands already
 	bool bAtOnce = false;   // the same for one that does not stand yet: close to the eye nobody waits twice
+	bool bPassing = false; // made for a ship in flight (-FlightTiles)
+	float Error = 0.f;     // (planet::landError, for -FlightTiles)
 	FVector OriginCm = FVector::ZeroVector;
 	TArray<FVector> Vertices;
 	TArray<FVector> Normals;
@@ -583,6 +586,7 @@ struct FPlanetCell
 	FVector3f Bedrock = FVector3f::ZeroVector; // open country: the colour of the rock that loose rocks here broke from
 	FVector3f Floor = FVector3f::ZeroVector; // and of the ground they lie on, whose dust they carry
 	float Mossy = 0.f, Snowy = 0.f; // 0..1, by the climate of the place
+	bool bByNet = false; // trees whose feet are read from the net, to be made again before one comes near
 	TArray<TArray<FTransform>> Transforms; // per mesh of the layer
 	TArray<TArray<FVector4f>> Soil;       // dry soil, shade, gust phase and individual age
 };
@@ -670,7 +674,15 @@ struct FPlanetStream
 	// Retain the ground-before-vegetation rule during a large jump.
 	bool bFillingHorizon = false;
 	TOptional<planet::ArrivalView> Arrival;
-	int64 StallLanded = 0; double StallSince = 0.; // (for the word that no land arrives)
+	planet::LandWatch Watch; // (for the word that no land arrives)
+	// -FlightTiles: orders for land that no worker has begun, nearest need first. Workers fetch them themselves, and a new plan takes them back.
+	struct FLandOrder { planet::NodeId Leaf; int64 Asked = 0; bool bNear = false; };
+	FCriticalSection LandLock;
+	TArray<FLandOrder> LandNext;
+	int32 LandRunners = 0, LandMost = 0; // (both under LandLock)
+	std::atomic<float> TileS{.06f};      // what one tile takes a worker of this machine
+	double FlyingUntil = -1.;
+	bool bFlying = false;
 	TOptional<planet::ArrivalView> Landing; // where the ship on its way down will touch the ground
 	double MissingSince = -1., RefiningSince = -1., NextTerrainTrace = 0., NextViewSample = 0.;
 	int32 SampledLevel = -2;
@@ -1396,6 +1408,13 @@ namespace
 	}
 
 	// Streaming radius controls CPU placement work, independent of renderer LOD.
+	// In flight the trees must be there before they are flown over (-FlightWoods). Measured on 26 December: over closed woods 100 % of what lay nearer than eight kilometres was paint, since a
+	// cell of trees was dear, waited for the last ground under it, and found one hand to plant it as long as any ground was missing.
+	bool FlightWoods() { static const bool bOn = PlanetUnreal::Bundled(TEXT("FlightWoods")); return bOn; }
+	bool FlightTiles() { static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("FlightTiles")); return bOn; } // (what it does: above FlightAimS)
+	// Farther away than this a cell of trees stands on the net it was judged on; nearer it is made again on the land itself, while its trees are still small on the screen.
+	constexpr double NetTreesM = 1400.;
+
 	double TreeRangeM(const double AltitudeM)
 	{
 		const double FadeEndM = TreeFadeEndCm * 0.01;
@@ -1709,14 +1728,15 @@ namespace
 		// A steep patch has a middle two or four times finer than its edge, and up to sixteen times the heights to work out: in flight
 		// that was four fifths of all the work, and the ground ahead was still missing when the ship came. So it stands with a coarse
 		// middle first. The edge is the same in both (planet_lab rims), so the fine one takes its place without a seam.
-		if (bDrafts && !Patch.bWhole && !Patch.bAtOnce && MeshParams.strataEdge == 32 && MeshParams.resolution > 32 && CountryGround::On(Terrain) && Terrain.nature()->rockWalls <= 0.
+		if (bDrafts && !Patch.bWhole && !Patch.bAtOnce && MeshParams.strataEdge > 0 && MeshParams.resolution > MeshParams.strataEdge && CountryGround::On(Terrain) && Terrain.nature()->rockWalls <= 0.
 			&& Terrain.wildAt(planet::nodeCenterDirection(Node)) >= 1.)
 		{
-			MeshParams.resolution = 32;
+			MeshParams.resolution = MeshParams.strataEdge;
 			Patch.bDraft = Patch.bCoarse = true;
 		}
 		const int64 Us0 = LoadCosts::Now();
 		planet::buildChunkMesh(Terrain, Node, MeshParams, Mesh);
+		if (FlightTiles()) { Patch.Error = static_cast<float>(planet::landError(Terrain, Node)); }
 		const int64 Us1 = LoadCosts::Now();
 		const bool bLivingArden = Terrain.params().terrainKind == planet::EPlanetTerrainKind::Earthlike && Terrain.params().living;
 		const bool bMeadow = FieldCover() == EFieldCover::Meadow && bLivingArden;
@@ -1738,6 +1758,16 @@ namespace
 			Patch.FieldGround->origin = Mesh.origin;
 			Patch.FieldGround->resolution = MeshParams.resolution;
 			Patch.FieldGround->vertices.resize(Mesh.surfaceVertexCount);
+			// (-GrassGroundLater: what grows on each point is worked out when the grass comes near, by the worker that lays it. The open ground's own pictures
+			// say all the rest, and nearly every tile laid from a fast ship is gone again before any blade is due on it.)
+			static const bool bGrassLater = FParse::Param(FCommandLine::Get(), TEXT("GrassGroundLater"));
+			if (bGrassLater && CountryGround::On(Terrain))
+			{
+				auto Raw = std::make_shared<planet::grass::PageGround>();
+				Raw->masks.resize(Mesh.surfaceVertexCount); Raw->heights.resize(Mesh.surfaceVertexCount); Raw->waters.resize(Mesh.surfaceVertexCount); Raw->slopes.resize(Mesh.surfaceVertexCount);
+				Raw->fineM = planet::askedFineM(Mesh);
+				Patch.FieldGround->later = MoveTemp(Raw);
+			}
 		}
 		Patch.Vertices.SetNumUninitialized(VertexCount);
 		Patch.Normals.SetNumUninitialized(VertexCount);
@@ -1750,6 +1780,7 @@ namespace
 		bool bHasWater = false;
 		const double FineM = planet::askedFineM(Mesh);
 		const bool bOpenGround = CountryGround::On(Terrain);
+		planet::grass::PageGround* const Later = Patch.FieldGround ? Patch.FieldGround->later.get() : nullptr;
 		for (int32 V = 0; V < VertexCount; ++V)
 		{
 			const planet::Vec3d Local = planet::toDouble(Mesh.positions[V]);
@@ -1780,7 +1811,7 @@ namespace
 			Patch.UV0[V] = FVector2D(P.X, P.Y);
 
 			// (The open ground takes its layers from its own pictures; only the grass still asks where the trees' shade falls.)
-			const planet::GroundMix Mix = bOpenGround && !Patch.FieldGround && !bGrassSites && !bMeadow ? planet::GroundMix() : planet::groundMixAt(Terrain, Dir, At, SlopeDeg, FineM);
+			const planet::GroundMix Mix = bOpenGround && (!Patch.FieldGround || Later) && !bGrassSites && !bMeadow ? planet::GroundMix() : planet::groundMixAt(Terrain, Dir, At, SlopeDeg, FineM);
 			// Only the combined rock + snow fraction is needed for the
 			// weight denominator. Their separate masks come from Detail.
 			// Alpha carries a signed lake/river bank height every 2 cm,
@@ -1789,7 +1820,7 @@ namespace
 			Patch.Weights[V] = FLinearColor(static_cast<float>(Mix.forestFloor),
 				static_cast<float>(FMath::Clamp(Mix.rock + Mix.snow,0.,1.)),static_cast<float>(Mix.sand),
 				static_cast<float>(FMath::Clamp((128.+Bank*50.)/255.,0.,1.)));
-			if (bOpenGround) { Patch.Weights[V].G = float(planet::canopyToneAt(Terrain, Dir, At.heightM)); Patch.Weights[V].R = 0.f; } // (red marks the rock skin)
+			if (bOpenGround) { Patch.Weights[V].G = float(planet::canopyToneAt(Terrain, Dir, At.heightM, Terrain.nature() && Terrain.nature()->woodCountry > 0. ? Mesh.cellSizeM : 0.)); Patch.Weights[V].R = Terrain.paintedAges ? float(.8 * planet::standAgeAt(Terrain, Dir)) : 0.f; } // (red over .9 marks the rock skin; below it the age of the wood)
 			Patch.UV1[V] = FVector2D(P.Z, Mix.dryness);
 			if (bIslandCanopy)
 			{
@@ -1798,7 +1829,15 @@ namespace
 				const auto Grove = planet::island::grove(Terrain, Dir, At, SlopeDeg);
 				Patch.UV0[V] = FVector2D(Grove.chance, Grove.suitability);
 			}
-			if (Patch.FieldGround)
+			if (Later)
+			{
+				if (V < static_cast<int32>(Mesh.surfaceVertexCount))
+				{
+					Patch.FieldGround->vertices[V].offset = Mesh.positions[V];
+					Later->masks[V] = Mesh.masks[V]; Later->heights[V] = Mesh.heights[V]; Later->waters[V] = Mesh.waters[V]; Later->slopes[V] = SlopeDeg;
+				}
+			}
+			else if (Patch.FieldGround)
 			{
 				// The geometric and optical forms are driven by one site and the
 				// same moisture, growth and tree shelter on the visible terrain.
@@ -1838,15 +1877,16 @@ namespace
 				// A skirt vertex hangs from a border vertex and looks the same; buildChunkMesh lays the skirts out as four
 				// aprons and then four curtains, each set in this order: bottom, right, top (right to left), left (top to bottom).
 				const int32 K = (V - Surface) % PerSide;
-				const int32 Strip = ((V - Surface) / PerSide) % 4;
+				const bool bPlaced = !Mesh.places.empty(); // (a border with more points than its land: every vertex past the grid says itself where it is)
+				const int32 Strip = bPlaced ? Mesh.places[V - Surface].side : ((V - Surface) / PerSide) % 4;
 				const int32 Last = PerSide - 1;
-				const int32 I = Strip == 0 ? K : Strip == 1 ? Last : Strip == 2 ? Last - K : 0;
-				const int32 J = Strip == 0 ? 0 : Strip == 1 ? K : Strip == 2 ? Last : Last - K;
+				const double I = bPlaced ? Mesh.places[V - Surface].column : Strip == 0 ? K : Strip == 1 ? Last : Strip == 2 ? Last - K : 0;
+				const double J = bPlaced ? Mesh.places[V - Surface].row : Strip == 0 ? 0 : Strip == 1 ? K : Strip == 2 ? Last : Last - K;
 				// (In the open country its place runs on past the edge, which tells the material that this is a strip and lets the
 				// scans go on over it; the pictures end at the edge.)
 				const double Past = bOpenGround ? 1.6 * (MeshParams.strataEdge > 0 ? MeshParams.resolution / MeshParams.strataEdge : 1) / Last : 0.;
-				Patch.UV3[V] = FVector2D(I / static_cast<double>(Last) + (Strip == 1 ? Past : Strip == 3 ? -Past : 0.),
-					J / static_cast<double>(Last) + (Strip == 2 ? Past : Strip == 0 ? -Past : 0.));
+				Patch.UV3[V] = FVector2D(I / Last + (Strip == 1 ? Past : Strip == 3 ? -Past : 0.),
+					J / Last + (Strip == 2 ? Past : Strip == 0 ? -Past : 0.));
 			}
 		}
 
@@ -1898,6 +1938,10 @@ namespace
 		// first, and is drawn finer when nothing else waits (SharpenPatches). Where the mesh lends its own samples there is no need.
 		int32 DetailSize = planet::chunkDetailResolution(Node, Radius, MeshParams);
 		if (bDrafts && !Patch.bWhole && !Patch.bAtOnce && bOpenGround && DetailSize > 64 && Mesh.samples.empty()) { DetailSize = 64; Patch.bDraft = true; }
+		// (-FlightTiles: from a fast ship a near tile comes with pictures of 32 points to a side, which is what its parent showed of this ground, and gets the full ones when hands are free. The ground is
+		// asked for at every point of them, four thousand times where the mesh takes a thousand: with their colours they were more than half of a tile's work.)
+		static const bool bPassing = !FParse::Param(FCommandLine::Get(), TEXT("FullPassing"));
+		if (bPassing && bDrafts && Patch.bPassing && !Patch.bWhole && bOpenGround && DetailSize == 64) { DetailSize = 32; Patch.bDraft = true; }
 		planet::buildChunkDetail(Terrain, Node, DetailSize, Detail, &Mesh, bOpenGround);
 		const int64 Us3 = LoadCosts::Now();
 		PackSurfaceMaps(Detail, Patch);
@@ -1907,11 +1951,12 @@ namespace
 		LoadCosts::Us[LoadCosts::Slopes] += Us3 - Us2;
 		LoadCosts::Us[LoadCosts::Colours] += LoadCosts::Now() - Us3;
 
-		const int32 IndexCount = static_cast<int32>(Mesh.indices.size());
+		const std::vector<uint32_t>& Drawn = Mesh.land.empty() ? Mesh.indices : Mesh.land;
+		const int32 IndexCount = static_cast<int32>(Drawn.size());
 		Patch.Triangles.Reset(IndexCount);
 		for (int32 I = 0; I + 2 < IndexCount; I += 3)
 		{
-			const int32 A = static_cast<int32>(Mesh.indices[I]), B = static_cast<int32>(Mesh.indices[I + 1]), D = static_cast<int32>(Mesh.indices[I + 2]);
+			const int32 A = static_cast<int32>(Drawn[I]), B = static_cast<int32>(Drawn[I + 1]), D = static_cast<int32>(Drawn[I + 2]);
 			if (size_t(I / 3) < Hangs.size() && Hangs[size_t(I / 3)]) { continue; }
 			Patch.Triangles.Append({A, B, D});
 		}
@@ -1955,12 +2000,70 @@ namespace
 				const planet::NodeBounds Box = planet::nodeBounds(Node);
 				for (int32 J = 0; J <= Wide; ++J) { for (int32 I = 0; I <= Wide; ++I) { Open.Add(Terrain.openWaterAt(planet::faceUvToDirection(Node.face, Box.u0 + Box.size * I / Wide, Box.v0 + Box.size * J / Wide))); } }
 			}
+			// How far the quays of a city shut the water in, asked of the land as it stands with the city: 1 in its river, 0 on the open front and in coves
+			// between natural rock. It goes on top of Closed (which is 1 all round the city), where a sea material that does not know it reads 1 as before.
+			TArray<double> Quays;
+			int32 QuayWide = 0;
+			static const bool bHarbour = !FParse::Param(FCommandLine::Get(), TEXT("PriorHarbourWater"));
+			if (const double EdgeM = planet::nodeEdgeLengthM(Node, Radius); bHarbour && !Open.IsEmpty() && EdgeM < 12000.)
+			{
+				const planet::TerrainModel::Site* City = nullptr;
+				for (const planet::TerrainModel::Site& Site : Terrain.sites()) { if (Site.terraceField.gridW > 0 && planet::length(Site.dir - planet::nodeCenterDirection(Node)) * Radius < Site.radiusM + 1500. + EdgeM) { City = &Site; } }
+				const planet::NodeBounds Box = planet::nodeBounds(Node);
+				QuayWide = City ? FMath::Clamp(FMath::CeilToInt(EdgeM / 150.), 8, 48) : 0;
+				for (int32 K = 0; City && K < (QuayWide + 1) * (QuayWide + 1); ++K)
+				{
+					const planet::Vec3d At = planet::faceUvToDirection(Node.face, Box.u0 + Box.size * (K % (QuayWide + 1)) / QuayWide, Box.v0 + Box.size * (K / (QuayWide + 1)) / QuayWide);
+					const planet::Vec3d East = planet::normalized(planet::cross(FMath::Abs(At.z) < .98 ? planet::Vec3d(0., 0., 1.) : planet::Vec3d(1., 0., 0.), At)), North = planet::cross(At, East);
+					double Sum = 0.;
+					int32 Met = 0, Built = 0;
+					for (int32 Way = 0; Way < 16 && Sum < .28 * 16.; ++Way) // (every fifth way round, so that open sea is known after a few)
+					{
+						const double Turn = UE_DOUBLE_TWO_PI * (Way * 5 % 16) / 16., Rim = 800.;
+						double Seen = 0.;
+						for (const double Far : {60., 130., 220., 330., 460., 620., Rim})
+						{
+							const planet::Vec3d Hit = planet::normalized(At + (East * FMath::Cos(Turn) + North * FMath::Sin(Turn)) * (Far / Radius));
+							if (Terrain.heightAt(Hit, 30.) > .5)
+							{
+								const planet::Vec3d Off = Hit - City->dir;
+								double Floor = 0., Share = 0.;
+								++Met;
+								Built += planet::TerrainModel::sampleTerraceFieldAt(City->terraceField, planet::dot(Off, City->east) * Radius, planet::dot(Off, City->north) * Radius, Floor, Share) && Share > .5;
+								break;
+							}
+							Seen = Far;
+						}
+						Sum += Seen / Rim;
+					}
+					Quays.Add((1. - FMath::SmoothStep(.14, .28, Sum / 16.)) * FMath::SmoothStep(.5, .8, double(Built) / FMath::Max(Met, 1)));
+				}
+			}
+			// (On a wide tile that holds a lake or a river too, every dry corner was taken for lake water: the last triangle of the sea before
+			// the coast rose toward the lake's level and was painted as dark as a lake, straight-edged shards round every island from orbit. A dry corner
+			// that touches the sea and no lake lies at the sea's level, as on tiles without a lake. Back with -PriorFarShore.)
+			static const bool bFarShore = !FParse::Param(FCommandLine::Get(), TEXT("PriorFarShore"));
+			TArray<uint8> Touches; // 1: a corner of the sea, 2: of a lake or river
+			if (bFarShore && bHasFreshWater && Mesh.cellSizeM > 100.)
+			{
+				Touches.SetNumZeroed(SurfaceVertices);
+				for (int32 I = 0; I + 2 < SurfaceIndices; I += 3)
+				{
+					uint8 Of = 0;
+					for (int32 K = 0; K < 3; ++K)
+					{
+						const double W = static_cast<double>(Mesh.waters[Mesh.indices[I + K]]);
+						if (W > planet::kNoWaterM * .5) { Of |= W > .5 ? 2 : W < .02 ? 1 : 0; }
+					}
+					for (int32 K = 0; K < 3; ++K) { Touches[Mesh.indices[I + K]] |= Of; }
+				}
+			}
 			for (int32 V = 0; V < SurfaceVertices; ++V)
 			{
 				const planet::Vec3d Dir = planet::normalized(Mesh.origin + planet::toDouble(Mesh.positions[V]));
 				const double Height = static_cast<double>(Mesh.heights[V]);
 				const double Water = static_cast<double>(Mesh.waters[V]);
-				const double DryLevel = bHasFreshWater
+				const double DryLevel = bHasFreshWater && !(!Touches.IsEmpty() && Touches[V] == 1)
 					? FMath::Min(Height - 4.0, PatchFreshFloor - 2.0)
 					: 0.0;
 				const double Level = Water > planet::kNoWaterM * 0.5 ? Water : DryLevel;
@@ -2003,6 +2106,13 @@ namespace
 						const double X = FMath::Min(Wide * double(V % PerSide) / (PerSide - 1), Wide - 1e-6), Y = FMath::Min(Wide * double(V / PerSide) / (PerSide - 1), Wide - 1e-6);
 						const int32 I = static_cast<int32>(X), J = static_cast<int32>(Y); const double* At = &Open[J * (Wide + 1) + I];
 						Closed = 1. - FMath::BiLerp(At[0], At[1], At[Wide + 1], At[Wide + 2], X - I, Y - J);
+						if (!Quays.IsEmpty())
+						{
+							const double U = X * QuayWide / Wide, W = Y * QuayWide / Wide;
+							const int32 A = FMath::Min(static_cast<int32>(U), QuayWide - 1), B = FMath::Min(static_cast<int32>(W), QuayWide - 1);
+							const double* Q = &Quays[B * (QuayWide + 1) + A];
+							Closed += FMath::SmoothStep(.9, 1., Closed) * FMath::BiLerp(Q[0], Q[1], Q[QuayWide + 1], Q[QuayWide + 2], U - A, W - B);
+						}
 					}
 					Patch.CurrentMps[V] = FVector2D(FMath::Clamp(Felt, -60., 500.), Closed);
 				}
@@ -2394,7 +2504,7 @@ namespace
 			}
 			if (!Stream.bStands) { return; }
 			Stand.clear();
-			planet::scatterStands(Terrain, Node, Stand, Sites.get());
+			planet::scatterStands(Terrain, Node, Stand, Sites.get(), Out.bByNet);
 			for (const planet::StandTree& Tree : Stand)
 			{
 				const int32 Index = StandMeshAt(Stream, Tree);
@@ -2551,7 +2661,7 @@ namespace
 
 				// On a flat coast the land is that low for kilometres: a stone of the shore lies where water is really near, and hardly one
 				// of them in a wood.
-				if (Terrain.nature() && Terrain.nature()->soilHidesStones > 0. && Terrain.wildAt(Dir) >= 1.)
+				if (Terrain.nature() && Terrain.nature()->soilHidesStones > 0. && Terrain.lifeAt(Dir) >= 1.)
 				{
 					const planet::Vec3d East = planet::normalized(planet::cross(planet::Vec3d(0., 0., 1.), Dir)), North = planet::cross(Dir, East);
 					bool bWater = RiverBankBand > .01;
@@ -2610,7 +2720,7 @@ namespace
 		if (Terrain.params().living)
 		{
 			// (As planet::rockCoverAt has it: damp and cool under a roof of leaves, and what shows of the stone dark with age.)
-			const double Roof = Terrain.nature() && Terrain.nature()->soilHidesStones > 0. && Terrain.wildAt(Middle) >= 1. ? planet::smoothstep(.08, .55, planet::forestCoverAt(Terrain, Middle, Site, Terrain.slopeDegAt(Middle, 20.))) : 0.;
+			const double Roof = Terrain.nature() && Terrain.nature()->soilHidesStones > 0. && Terrain.lifeAt(Middle) >= 1. ? planet::smoothstep(.08, .55, planet::forestCoverAt(Terrain, Middle, Site, Terrain.slopeDegAt(Middle, 20.))) : 0.;
 			Out.Mossy = float(planet::smoothstep(.50, .78, Air.moisture + .20 * Roof) * planet::smoothstep(-3., 4., Air.temperatureC) * (1. - planet::smoothstep(20. + 4. * Roof, 27. + 4. * Roof, Air.temperatureC)));
 			if (Roof > 0. && Out.Bedrock.X > 0.f)
 			{
@@ -2637,7 +2747,7 @@ namespace
 		if (Kind.bGeological && Terrain.nature())
 		{
 			const planet::Vec3d Middle = planet::nodeCenterDirection(Cell);
-			if (Terrain.wildAt(Middle) >= 1.0)
+			if (Terrain.lifeAt(Middle) >= 1.0)
 			{
 				// (What this place would look like as a bare face, with no one bed of the rock picked out.)
 				const planet::Vec3d Bare = planet::surfaceColourAt(Terrain, Middle, Terrain.sampleAt(Middle, 40.0), 58.0, 40.0).ground;
@@ -2658,7 +2768,7 @@ namespace
 			std::vector<planet::PavementItem> Grains;
 			static const bool bRiverStones=FParse::Param(FCommandLine::Get(),TEXT("RiverStones"));
 			planet::scatterPavement(Terrain,Cell,Grains,bRiverStones);
-			if (Terrain.nature() && Terrain.wildAt(planet::nodeCenterDirection(Cell)) >= 1.)
+			if (Terrain.nature() && Terrain.lifeAt(planet::nodeCenterDirection(Cell)) >= 1.)
 			{
 				// Gravel is broken from the rock round about and powdered with the ground it lies on: nearly that colour, a little darker.
 				const planet::Vec3d Middle = planet::nodeCenterDirection(Cell);
@@ -2966,7 +3076,7 @@ namespace
 				}
 				if (bLandGrass)
 				{
-					const double Wild = Terrain.wildAt(Dir), Steep = Ground ? Ground->slopeDeg : Terrain.slopeDegAt(Dir);
+					const double Wild = Terrain.lifeAt(Dir), Steep = Ground ? Ground->slopeDeg : Terrain.slopeDegAt(Dir);
 					double Share = 1.0;
 					if (Wild < 1.0 && Rules.maxSlopeDeg > MeadowSlopeDeg)
 					{
@@ -2976,7 +3086,7 @@ namespace
 					}
 					if (Wild > 0.0)
 					{
-						const planet::Flora Grows = planet::wildFlora(Terrain, Dir, LocalSample, Steep, Terrain.climateAt(Dir, LocalSample.heightM), Terrain.natureAt(Dir, 0.0).flow, 0.0);
+						const planet::Flora Grows = planet::wildFlora(Terrain, Dir, LocalSample, Steep, Terrain.climateAt(Dir, LocalSample.heightM), Terrain.flowAt(Dir, LocalSample), 0.0);
 						const double Lies = 1.0 - planet::smoothstep(0.80, 1.35, FMath::Tan(FMath::DegreesToRadians(FMath::Min(Steep, 60.0))));
 						Share *= FMath::Lerp(1.0, FMath::Clamp(Grows.grass(), 0.0, 1.0) * Lies, Wild);
 					}
@@ -2986,7 +3096,7 @@ namespace
 						continue;
 					}
 				}
-				if (bWildRocks && Terrain.wildAt(Dir) >= 1.0)
+				if (bWildRocks && Terrain.lifeAt(Dir) >= 1.0)
 				{
 					// Loose rock lies where it fell or was left: in fields below steep ground and in scattered groups, hardly any on
 					// an open plain, and none on a dune, which has long since buried it.
@@ -3007,7 +3117,7 @@ namespace
 						continue;
 					}
 				}
-				if (bDryPlants && Terrain.wildAt(Dir) >= 1.0)
+				if (bDryPlants && Terrain.lifeAt(Dir) >= 1.0)
 				{
 					// In dry country what grows follows the water that came once: along washes, on gravel, in groups with bare ground
 					// between them, and not on moving sand.
@@ -3023,12 +3133,12 @@ namespace
 						continue;
 					}
 				}
-				if (bWildPlants && Terrain.wildAt(Dir) >= 1.0)
+				if (bWildPlants && Terrain.lifeAt(Dir) >= 1.0)
 				{
 					if (Stream.bMeadow) { continue; } // (scatterMeadow, scatterLowPlants and scatterWoodFloor plant there)
 					const double Slope = Ground ? Ground->slopeDeg : Terrain.slopeDegAt(Dir);
 					const planet::Climate Air = Terrain.climateAt(Dir, LocalSample.heightM);
-					planet::Flora Grows = planet::wildFlora(Terrain, Dir, LocalSample, Slope, Air, Terrain.natureAt(Dir, 0.0).flow, 0.0);
+					planet::Flora Grows = planet::wildFlora(Terrain, Dir, LocalSample, Slope, Air, Terrain.flowAt(Dir, LocalSample), 0.0);
 					if (bOwnLowPlants) { Grows.heath *= 0.15; Grows.bracken = 0.0; }
 					// (Under and about the trees the wood's own floor grows: scatterWoodFloor.)
 					const double Shade = Stream.bWoodFloor ? 0. : planet::scatterDensityAt(Terrain, Forest, Dir, LocalSample, Slope);
@@ -3941,8 +4051,10 @@ void APlanetActor::CommitUpdatedTerrainModel(const TSharedPtr<planet::TerrainMod
 	PatchExchanges.clear();
 	ExchangesLeft = 0;
 	WantedChunks.Reset();
+	TakeBackLand();
 	PendingChunks.Reset();
 	DraftChunks.Reset();
+	LandErrors.Reset();
 	CoarseChunks.Reset();
 	CoarseSince.Reset();
 	SharpeningChunks.Reset();
@@ -4037,12 +4149,25 @@ double APlanetActor::AddMicroGradedSite(const planet::Vec3d& SiteDir, const plan
 }
 
 double APlanetActor::AddTerracedCitySite(const planet::Vec3d& SiteDir, const planet::Vec3d& SiteNorth,
-	const planet::TerrainModel::SiteTerraceField& Field,
+	const planet::TerrainModel::SiteTerraceField& Given,
 	const TArray<planet::TerrainModel::SitePadPatch>& PadPatches)
 {
 	if (!Model.IsValid())
 	{
 		return 0.0;
+	}
+	planet::TerrainModel::SiteTerraceField Field = Given;
+	// (-MeridianEdge: Port Meridian's new outskirts. The land comes up to their floors.)
+	static const bool bEdge = FParse::Param(FCommandLine::Get(), TEXT("MeridianEdge"));
+	static bool bEdgeSaid = false;
+	if (!bEdge && !bEdgeSaid) { bEdgeSaid = true; UE_LOG(LogTemp, Display, TEXT("[edge] land strip off: no -MeridianEdge, no file read, no ground moved")); }
+	if (const planet::Vec3d Meridian(.8595, .05199, -.50854); bEdge && Model->nature() && !Field.rim && planet::length(SiteDir - Meridian) * Model->radiusM() < 2000. && Model->radiusM() > 9.e5)
+	{
+		TArray<uint8> Bytes;
+		const FString File = FPaths::ProjectContentDir() / TEXT("Terrain/Stamps/arden/meridian_edge.rim");
+		if (FFileHelper::LoadFileToArray(Bytes, *File)) { Field.rim = planet::RimStrip::read(Bytes.GetData(), static_cast<size_t>(Bytes.Num())); }
+		if (Field.rim) { UE_LOG(LogTemp, Display, TEXT("[edge] the land rises to the city's outer floors, %d small landing places keep the wood away"), int32(Field.rim->boxes.size())); }
+		else { UE_LOG(LogTemp, Error, TEXT("[nature] meridian_edge.rim MISSING or REFUSED: the land stays below the city's outer floors")); }
 	}
 
 	std::vector<planet::TerrainModel::SitePadPatch> StdPatches;
@@ -4410,8 +4535,10 @@ void APlanetActor::ResetRuntimeState()
 	PatchExchanges.clear();
 	ExchangesLeft = 0;
 	WantedChunks.Reset();
+	TakeBackLand();
 	PendingChunks.Reset();
 	DraftChunks.Reset();
+	LandErrors.Reset();
 	CoarseChunks.Reset();
 	CoarseSince.Reset();
 	SharpeningChunks.Reset();
@@ -4728,7 +4855,8 @@ void APlanetActor::MakeSea(const FPlanetVisualConfig& InVisual)
 		static const float SteepDepth = FParse::Param(FCommandLine::Get(), TEXT("SteepShoreDepth")) ? 1.f : 0.f; // (the depth over steep ground from the coarse byte; off until its pair)
 		SeaDynamicMaterial->SetVectorParameterValue(TEXT("SeaCloudy"), bClear ? FLinearColor(.0055f, .0080f, .0115f, SteepDepth) : FLinearColor(.008f, .0105f, .0150f, SteepDepth));
 		static const float Silt = FParse::Param(FCommandLine::Get(), TEXT("TrueShores")) ? 1.f : 0.f; // (the brown water of a tidal flat)
-		SeaDynamicMaterial->SetVectorParameterValue(TEXT("SeaWaveSilt"), FLinearColor(Silt, 0.f, 0.f));
+		const float Harbour = !bClear && !FParse::Param(FCommandLine::Get(), TEXT("PriorHarbourWater")) ? 1.f : 0.f; // (the water between a city's quays: silty, see country_sea_look.hlsl; -PriorHarbourWater: as clear as the sea)
+		SeaDynamicMaterial->SetVectorParameterValue(TEXT("SeaWaveSilt"), FLinearColor(Silt, Harbour, 0.f));
 		LastSeaOrbitBlend = -1.0f;
 		bUseOrbitSea = false;
 	}
@@ -4785,6 +4913,9 @@ void APlanetActor::ApplyConfiguration(const planet::TerrainParams& InParams, con
 
 	// A world with a baked country of its own needs its older rivers only round the places that were there first.
 	EffectiveParams.riversOnlyWhereBuilt = HasNature(EffectiveParams);
+	// (-FineTile=12: finer ground at one's feet, 19 is the game's. Not seen in the game yet.)
+	static const double FineTileM = []() { double M = 19.; FParse::Value(FCommandLine::Get(), TEXT("FineTile="), M); return FMath::Clamp(M, 9., 19.); }();
+	if (EffectiveParams.riversOnlyWhereBuilt) { EffectiveParams.finestTileM = FineTileM; }
 	const double RadiusM = EffectiveParams.radiusM;
 	VisualConfig = InVisual;
 	Tier2ErosionWeight = FParse::Param(FCommandLine::Get(), TEXT("NoLidarErosion")) ? 0.0f : 1.0f;
@@ -4821,7 +4952,8 @@ void APlanetActor::ApplyConfiguration(const planet::TerrainParams& InParams, con
 		? BiomeRegistry->findPlanet(EffectiveParams.terrainKind)
 		: nullptr;
 	// The finest patches are about 19 m across (0.6 m between vertices), whatever the planet's size.
-	MaxLevel = planet::levelForEdgeLength(RadiusM, 19.0);
+	FootLevel = planet::levelForEdgeLength(RadiusM, 19.0);
+	MaxLevel = FMath::Max(FootLevel, planet::levelForEdgeLength(RadiusM, EffectiveParams.finestTileM));
 	Stream = MakeShared<FPlanetStream, ESPMode::ThreadSafe>();
 	Sight.reset(); // (a look-out still under way delivers to the old queue)
 	bLookingOut = false;
@@ -5413,6 +5545,10 @@ void APlanetActor::ApplyConfiguration(const planet::TerrainParams& InParams, con
 				bWild ? planet::woodForMesh(TCHAR_TO_UTF8(*Name)) : planet::Wood::Count, bWild && Name.Contains(TEXT("dead")),
 				Mesh ? FMath::Max(.1, (Mesh->GetBounds().BoxExtent.X + Mesh->GetBounds().BoxExtent.Y) * .005) : 2.});
 		}
+		// The age of the wood goes to the ground with every tile, for the crowns painted there (-ClosedWoods). (It was set below, where the open country's own woods never come: all
+		// of them were painted as saplings, pale dots on a dark floor, whatever stood there.)
+		const_cast<planet::TerrainModel&>(*Model).paintedAges = PlanetUnreal::Bundled(TEXT("ClosedWoods")) && !FParse::Param(FCommandLine::Get(), TEXT("PriorPaintedAges")) && PlanetUnreal::NewWoodMaterials();
+		UE_LOG(LogTemp, Display, TEXT("[woods] painted woods %s"), Model->paintedAges ? TEXT("have the age of their trees") : TEXT("are all of one age"));
 		// (-WholeView) The ground paints the wood where no tree is drawn: as dense as these very trees make it, stand by stand (TreeMeshAt).
 		if (CountryGround::WholeView() && InVisual.Archetype == EPlanetArchetype::Earthlike && !Stream->bCones && !Stream->bStands)
 		{
@@ -6382,6 +6518,11 @@ void APlanetActor::LookOut(const double AltitudeM)
 		Sight = Found;
 		// (On the way every new outlook would only shuffle what is asked for already; the next choice of patches takes it up.)
 		if (bFirst) { bNewSight = bVistaLayerHintDirty = true; }
+		else if (EyeSpeedMps < 5.) // (at rest nothing else would ever ask again what the ridges hide from here)
+		{
+			static const bool bNearWoods = PlanetUnreal::Bundled(TEXT("NearWoods"));
+			if (bNearWoods) { bVistaLayerHintDirty = true; }
+		}
 	}
 	// (A ship is over the next ridge before the land behind it could be made: for one in flight nothing counts as hidden.)
 	if (AltitudeM > 4000. || EyeSpeedMps > 30.) { Sight.reset(); return; }
@@ -6444,6 +6585,21 @@ bool APlanetActor::IsNearPlanted(const planet::Vec3d& AtM, const double WithinM)
 		}
 	}
 	return Due > 0;
+}
+
+void APlanetActor::ArrivalState(const planet::Vec3d& EyeM, const FVector& Look, const double WoodsM, bool& bLand, bool& bWoods) const
+{
+	bLand = bWoods = true;
+	if (!Model || planet::length(EyeM) - Model->radiusM() > 20000.) { return; }
+	bLand = bHasCamera && IsViewSettled(EyeM, Look, true);
+	if (!Model->nature() || Layers.IsEmpty() || !bHasTrees) { return; }
+	bWoods = bHasCamera;
+	const planet::Vec3d Up = planet::normalized(EyeM);
+	for (const uint64 Key : Layers[0].Wanted)
+	{
+		if (!bWoods) { break; }
+		bWoods = planet::length(planet::nodeCenterDirection(planet::unpackNodeId(Key)) - Up) * Model->radiusM() > WoodsM || Layers[0].Cells.Contains(Key);
+	}
 }
 
 static struct { int32 Many = 0; double Sum = 0., Longest = 0.; } GCoarseWait;
@@ -6542,11 +6698,33 @@ void APlanetActor::PrimeTerrain(const planet::Vec3d& CameraPlanetM)
 	if (!Model || !Stream || bHasCamera || !WantedChunks.IsEmpty()
 		|| planet::length(CameraPlanetM) < 1.) { return; }
 	const double SurfaceH = Model->heightAt(planet::normalized(CameraPlanetM));
+	// (-EarlyLand: called before the places are peopled, and with all the view may need. Sixteen tiles were made in the eight seconds that takes, of 540; the workers stood idle, and the first wood
+	// waited half a minute behind the land. Until seen.)
+	static const bool bEarly = FParse::Param(FCommandLine::Get(), TEXT("EarlyLand"));
+	if (bEarly) { StreamEyeM = CameraPlanetM; }
 	UpdateTerrain(CameraPlanetM, (VisualConfig.bHasWater && !bBare) ? FMath::Max(SurfaceH, 0.) : SurfaceH);
 	// A first frame can be several seconds away. Keep the workers busy
 	// while the player spawns, then use the normal four-job flight budget.
-	PumpTerrainQueue(16);
+	PumpTerrainQueue(bEarly ? 320 : 16);
+	if (bEarly) { UE_LOG(LogTemp, Display, TEXT("[land] %d tiles handed out before the first picture, %d more to come"), PendingChunks.Num(), ChunkLaunchQueue.Num()); }
 }
+
+// -FlightTiles: the land under a fast ship. Jobs were handed out once in a picture and the workers stood idle until the next; a tile waited for the sixteen of its group; what was due was
+// reckoned a quarter of a second ahead; and what lay behind was never put together again. In the lab (Tools/planet_lab/more/low_flight.cpp, 200 m/s) 87 % of the ground within 2 km was coarser than
+// due, half of it four times. This is chunked LOD with foresight (Ulrich): the tiles stay as they are, only what is asked for, in which order and by whom is new. Until seen in the game.
+constexpr double FlightAimS = 2.; // (of 1 to 3 s the best in the lab, straight and weaving, at 200 and 600 m/s; the time a tile really takes was worse)
+
+// What grows at one's feet, or where the ship will stand, before the woods in the distance. (Not seen in the game yet.)
+static bool FeetFirst() { static const bool bOn = PlanetUnreal::Bundled(TEXT("FeetFirst")); return bOn; }
+// (-SteadyWoods: hands that no land needs all plant, several cells each in a long picture; at Valehaven one of four did, one cell a picture, and the woods took 45 s when the land was done. On foot trees are
+// made while the land still comes and wait beside the queue for their ground: behind the land the first one stood 65 s after the start. And as long as the picture is dark nothing is held back. Until seen.)
+static bool SteadyWoods() { static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("SteadyWoods")) && PlanetUnreal::Bundled(TEXT("FlightWoods")); return bOn; }
+static bool PictureIsDark(const UWorld* World)
+{
+	const APlayerController* Who = World ? World->GetFirstPlayerController() : nullptr;
+	return Who && Who->PlayerCameraManager && Who->PlayerCameraManager->bEnableFading && Who->PlayerCameraManager->FadeAmount > .99f;
+}
+constexpr double FeetM = 75.;
 
 void APlanetActor::UpdateFor(const planet::Vec3d& CameraPlanetM, const planet::Vec3d* ArrivalM,
 	const planet::Vec3d& VelocityMps)
@@ -6560,13 +6738,29 @@ void APlanetActor::UpdateFor(const planet::Vec3d& CameraPlanetM, const planet::V
 	SeenFromM = AltitudeM;
 	StreamEyeM = CameraPlanetM;
 	if (const APlayerController* Eyes = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr; Eyes && Eyes->PlayerCameraManager) { StreamLook = Eyes->PlayerCameraManager->GetCameraRotation().Vector(); }
-	EyeSpeedMps = planet::length(VelocityMps);
+	EyeSpeedMps = planet::length(VelocityMps); EyeVelocityMps = VelocityMps;
+	if (planet::length(CameraPlanetM - EyeWasM) > FMath::Max(3000., 3. * EyeSpeedMps * double(FApp::GetDeltaTime()))) { LeptAt = FPlatformTime::Seconds(); }
+	EyeWasM = CameraPlanetM;
+	if (FlightTiles() && Model->nature() && !ArrivalM && EyeSpeedMps > 30. && AltitudeM > 5.) { Stream->FlyingUntil = FPlatformTime::Seconds() + 6.; } // (and a while longer, for what is still missing where it stopped)
+	Stream->bFlying = !ArrivalM && FPlatformTime::Seconds() < Stream->FlyingUntil;
 	LookOut(AltitudeM);
 	UpdateSeaMaterialForAltitude(AltitudeM, CameraPlanetM);
 	static const bool bStillBreeze = FParse::Param(FCommandLine::Get(), TEXT("StillBreeze")); // for comparison
 	if (AltitudeM < 450. && !Understory.IsEmpty() && !bStillBreeze) { UpdateUnderstory(CameraPlanetM); }
 
 	const double T0 = FPlatformTime::Seconds();
+	if (FeetFirst() && Model->nature())
+	{
+		planet::ArrivalView Stands;
+		if (AltitudeM > 2. && AltitudeM < 900. && planet::foreseenLanding(CameraPlanetM, VelocityMps, AltitudeM, Model->radiusM(),
+			[this](const planet::Vec3d& D) { const double H = Model->heightAt(D); return VisualConfig.bHasWater && !bBare ? FMath::Max(0., H) : H; }, Stands))
+		{
+			// (It holds still until the ship really turns elsewhere, or every moment would ask for other cells.)
+			const planet::Vec3d At = planet::normalized(Stands.positionM);
+			if (!TouchDown.IsSet() || planet::length(At - *TouchDown) * Model->radiusM() > 12.) { TouchDown = At; }
+		}
+		else if (TouchDown.IsSet() && (AltitudeM > 900. || planet::length(planet::normalized(CameraPlanetM) - *TouchDown) * Model->radiusM() > 150.)) { TouchDown.Reset(); }
+	}
 	// Select before upload so a teleport cannot register a finished HISM batch
 	// for the old view. Keep retiring departures even after the eye stops.
 	UpdateLayers(CameraPlanetM, GroundHeightM);
@@ -6674,6 +6868,66 @@ void APlanetActor::UpdateFor(const planet::Vec3d& CameraPlanetM, const planet::V
 			}
 		}
 	}
+}
+
+// One tile, then the next worker's turn: other work of the same rank comes in between.
+void APlanetActor::RunLand(const TSharedPtr<FPlanetStream, ESPMode::ThreadSafe>& Shared)
+{
+	UE::Tasks::Launch(UE_SOURCE_LOCATION, [Shared]()
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(SpaceBuildPlanetChunk);
+		FPlanetStream::FLandOrder Order;
+		{
+			FScopeLock Lock(&Shared->LandLock);
+			if (Shared->LandNext.IsEmpty() || Shared->LandRunners > Shared->LandMost) { --Shared->LandRunners; return; }
+			Order = Shared->LandNext[0];
+			Shared->LandNext.RemoveAt(0, EAllowShrinking::No);
+		}
+		const int64 Began = LoadCosts::Now(), CoreFrom = LoadCosts::CoreNow();
+		LoadCosts::Us[LoadCosts::Queued] += Began - Order.Asked;
+		FPlanetPatch Patch;
+		Patch.Key = planet::packNodeId(Order.Leaf);
+		Patch.bAtOnce = Order.bNear;
+		Patch.bPassing = true;
+		++LoadCosts::Patches;
+		BuildPatch(*Shared->Model, Shared->BiomeRegistry.Get(), Shared->bBuildWater, Order.Leaf, Shared->bFieldSurface, Shared->bIslandCanopy, Patch);
+		LoadCosts::Us[LoadCosts::Core] += LoadCosts::CoreNow() - CoreFrom;
+		Patch.MadeUs = LoadCosts::Now();
+		Shared->TileS = FMath::Lerp(Shared->TileS.load(), float((Patch.MadeUs - Began) * 1.e-6), .05f);
+		Shared->Patches.Enqueue(MoveTemp(Patch));
+		RunLand(Shared);
+	}, UE::Tasks::ETaskPriority::BackgroundHigh);
+}
+
+void APlanetActor::PumpLand(const int32 Hands)
+{
+	// (As much as they get done until the next picture, and one each beyond that.)
+	const int32 Ready = FMath::Clamp(FMath::CeilToInt32(Hands * (FApp::GetDeltaTime() / FMath::Max(.01f, Stream->TileS.load()) + 1.)), 2, 24);
+	int32 Start = 0;
+	{
+		FScopeLock Lock(&Stream->LandLock);
+		while (Stream->LandNext.Num() < Ready && !ChunkLaunchQueue.IsEmpty())
+		{
+			const planet::NodeId Leaf = ChunkLaunchQueue.Pop(EAllowShrinking::No);
+			const uint64 Key = planet::packNodeId(Leaf);
+			if (!WantedChunks.Contains(Key) || ShownChunks.Contains(Key) || ReadyChunks.Contains(Key) || PendingChunks.Contains(Key)) { continue; }
+			PendingChunks.Add(Key);
+			Stream->LandNext.Add({Leaf, LoadCosts::Now(), FromEyeM(Leaf) < 260.});
+		}
+		Stream->LandMost = Hands;
+		Start = FMath::Clamp(FMath::Min(Hands, Stream->LandNext.Num()) - Stream->LandRunners, 0, Hands);
+		Stream->LandRunners += Start;
+	}
+	for (int32 K = 0; K < Start; ++K) { RunLand(Stream); }
+}
+
+// What nobody has begun goes back: the new plan asks for it again if it is still due.
+void APlanetActor::TakeBackLand()
+{
+	if (!Stream) { return; }
+	FScopeLock Lock(&Stream->LandLock);
+	for (const FPlanetStream::FLandOrder& Order : Stream->LandNext) { PendingChunks.Remove(planet::packNodeId(Order.Leaf)); }
+	Stream->LandNext.Reset();
 }
 
 void APlanetActor::PumpTerrainQueue(const int32 MaxInFlightChunks)
@@ -6851,44 +7105,93 @@ void APlanetActor::PumpBackgroundQueues()
 	const bool bGlobe = Model && SeenFromM > .25 * Model->radiusM();
 	if (!bGlobe && (!ChunkLaunchQueue.IsEmpty() || !PendingChunks.IsEmpty())) { GroundWantedAt = GFrameCounter; }
 	const bool bGiveWay = bGlobe && GroundWantedAt != 0 && GFrameCounter <= GroundWantedAt + 2;
-	// Land that is wanted and does not come: say what it waits for (once in three seconds, and only while nothing arrives).
-	if (!bGlobe && !WantedChunks.IsEmpty() && Stream)
+	// What is seen is finished, meshes and pictures, before anything hidden is begun.
+	// In flight the woods need workers of their own (-FlightWoods). The land runs before everything else in the background and had more jobs than this machine has workers: as long as any land was
+	// missing, and in flight some always is, no tree was planted at all (26 cells in 43 s where 436 were due). Now they share: half the workers for the trees while a wood nearer than three
+	// kilometres lacks them, else a quarter. Where the land under the ship or two seconds ahead of it is still far too coarse, all but one go to the land.
+	const bool bFlightWoods = FlightWoods() && Model && Model->nature() && SeenFromM > 60. && !bGlobe && !Layers.IsEmpty();
+	int32 TreeHands = 0, TreesAtWork = 0;
+	const bool bSteadyWoods = SteadyWoods(), bDark = bSteadyWoods && !bGlobe && PictureIsDark(GetWorld());
+	// (All threads of the machine but two are the engine's workers, and two of those are kept for each picture's own work: 4 of 8, 12 of 16, 20 of 24.)
+	static const int32 Workers = []()
 	{
-		const int64 Landed = LoadCosts::Patches.load();
-		const double Now = FPlatformTime::Seconds();
-		if (Landed != Stream->StallLanded || Stream->StallSince <= 0.) { Stream->StallLanded = Landed; Stream->StallSince = Now; }
-		else if (Now - Stream->StallSince > 3.)
+		const int32 Hands = FMath::Max(2, FPlatformMisc::NumberOfWorkerThreadsToSpawn() - 2);
+		UE_LOG(LogTemp, Display, TEXT("[planet] %d workers for land and plants on a machine of %d threads"), Hands, FPlatformMisc::NumberOfCoresIncludingHyperthreads());
+		return Hands;
+	}();
+	if (bFlightWoods)
+	{
+		TreesAtWork = Layers[0].Pending.Num();
+		for (const FPlanetCell& Waiting : Stream->Held) { TreesAtWork -= Waiting.Layer == 0; } // (made, and waiting for their ground: they keep no worker)
+		if (!Layers[0].LaunchQueue.IsEmpty())
 		{
-			Stream->StallSince = Now;
-			int32 NoJob = 0;
-			for (const uint64 Key : WantedChunks) { if (!ShownChunks.Contains(Key) && !ReadyChunks.Contains(Key) && !PendingChunks.Contains(Key)) { ++NoJob; } }
-			const size_t First = PatchExchanges.empty() ? 0 : PatchExchanges.front().reveal.size();
-			UE_LOG(LogTemp, Warning, TEXT("[planet-stall] %s: nothing for 3 s; shown %d, wanted %d (with no job %d), ready %d, at work %d, queued %d, coarse %d, drafts %d, sharpening %d, exchanges %d (first of %d tiles), unseen first %d"),
-				*GetName(), ShownChunks.Num(), WantedChunks.Num(), NoJob, ReadyChunks.Num(), PendingChunks.Num(), ChunkLaunchQueue.Num(), CoarseChunks.Num(), DraftChunks.Num(), SharpeningChunks.Num(),
-				ExchangesLeft, int32(First), int32(Sight && !ChunkLaunchQueue.IsEmpty() && SightRank(ChunkLaunchQueue.Last(), StreamEyeM, StreamLook) > 0));
+			const planet::Vec3d Next = planet::nodeCenterDirection(Layers[0].LaunchQueue.Last());
+			const bool bNear = planet::length(Next * planet::length(StreamEyeM) - StreamEyeM) < 3000. + .75 * Layers[0].CellEdgeM ||
+				(Stream->Landing.IsSet() && planet::length(Next - planet::normalized(Stream->Landing->positionM)) * Model->radiusM() < 3000.);
+			TreeHands = FMath::Max(1, Workers / (bNear ? 2 : 4));
+			const auto Rough = [&](const planet::Vec3d& AtM)
+			{
+				const planet::Vec3d Under = planet::normalized(AtM);
+				const int32 Lies = TerrainDepthAt(Under);
+				return Lies == INDEX_NONE || planet::nodeEdgeLengthM(planet::nodeContaining(Under, Lies), Model->radiusM()) > 4. * FMath::Max(80., SeenFromM);
+			};
+			if (Rough(StreamEyeM) || Rough(StreamEyeM + EyeVelocityMps * 2.)) { TreeHands = 1; }
+			if (bSteadyWoods && ChunkLaunchQueue.IsEmpty() && PendingChunks.Num() < 2) { TreeHands = Workers * FMath::Clamp(FMath::RoundToInt32(FApp::GetDeltaTime() / .03), 1, 3); }
+			static const bool bFlightCover = PlanetUnreal::Bundled(TEXT("FlightCover"));
+			if (bFlightCover && TerrainDepthAt(StreamEyeM) == INDEX_NONE) { TreeHands = 0; } // (no land, no trees)
 		}
 	}
-	// What is seen is finished, meshes and pictures, before anything hidden is begun.
-	const int32 LandHands = IdleHands(4, 6, 12);
+	static const bool bSeenLog = FString(FCommandLine::Get()).Contains(TEXT("-SeenLog="));
+	static double WoodsSaidAt = 0.;
+	if (bSeenLog && bFlightWoods && FPlatformTime::Seconds() - WoodsSaidAt > 3.)
+	{
+		WoodsSaidAt = FPlatformTime::Seconds();
+		int32 HeldTrees = 0; for (const FPlanetCell& Waiting : Stream->Held) { HeldTrees += Waiting.Layer == 0; }
+		UE_LOG(LogTemp, Display, TEXT("[woods] workers %d, for trees %d, trees at work %d, made and waiting for ground %d, stand %d of %d, still to begin %d; land at work %d, queued %d"), Workers, TreeHands, TreesAtWork, HeldTrees,
+			Layers[0].Cells.Num(), Layers[0].Wanted.Num(), Layers[0].LaunchQueue.Num(), PendingChunks.Num(), ChunkLaunchQueue.Num());
+	}
+	// (-HandsAhead: jobs are handed out once in a picture, and a worker that is done waited for the next one. One job of land and one of trees more lie ready for it.)
+	// (More of them the longer a picture takes: on the way down from orbit one took 300 ms, 650 tiles were due, and at the start of nearly every picture not one was being made.)
+	static const bool bAhead = FParse::Param(FCommandLine::Get(), TEXT("HandsAhead"));
+	const int32 TreeHandsNow = bFlightWoods ? TreeHands : 1;
+	const int32 Ahead = bAhead || Stream->bFlying ? FMath::Clamp(FMath::RoundToInt32(Workers * FApp::GetDeltaTime() / .2), 1, Workers) : 0;
+	const int32 LandHands = bFlightWoods ? FMath::Max(1, Workers - TreeHands) + Ahead : IdleHands(4, 6, 12);
+	if (TreeHands > 0) { TreeHands += FMath::Min(Ahead, TreeHands); }
+	if (Stream->bFlying) { PumpLand(bGiveWay ? 1 : FMath::Max(1, Workers - TreeHandsNow)); }
+	else
+	{
 	const bool bOnlyUnseen = !bGiveWay && Sight && !ChunkLaunchQueue.IsEmpty() && SightRank(ChunkLaunchQueue.Last(), StreamEyeM, StreamLook) > 0;
 	if (bOnlyUnseen) { SharpenPatches(LandHands - 1 - PendingChunks.Num(), true); }
 	PumpTerrainQueue(bGiveWay ? 1 : bOnlyUnseen ? FMath::Max(1, LandHands - SharpeningChunks.Num()) : LandHands);
+	}
+	// Land that is wanted and does not come: say what it waits for (once in three seconds, only while nothing arrives, and after the jobs are handed out).
+	if (Stream && Stream->Watch.late(!bGlobe && !WantedChunks.IsEmpty(), LoadCosts::Patches.load(), FPlatformTime::Seconds()))
+	{
+		int32 NoJob = 0;
+		for (const uint64 Key : WantedChunks) { if (!ShownChunks.Contains(Key) && !ReadyChunks.Contains(Key) && !PendingChunks.Contains(Key)) { ++NoJob; } }
+		const size_t First = PatchExchanges.empty() ? 0 : PatchExchanges.front().reveal.size();
+		UE_LOG(LogTemp, Warning, TEXT("[planet-stall] %s: nothing for 3 s; shown %d, wanted %d (with no job %d), ready %d, at work %d, queued %d, coarse %d, drafts %d, sharpening %d, exchanges %d (first of %d tiles), unseen first %d"),
+			*GetName(), ShownChunks.Num(), WantedChunks.Num(), NoJob, ReadyChunks.Num(), PendingChunks.Num(), ChunkLaunchQueue.Num(), CoarseChunks.Num(), DraftChunks.Num(), SharpeningChunks.Num(),
+			ExchangesLeft, int32(First), int32(Sight && !ChunkLaunchQueue.IsEmpty() && SightRank(ChunkLaunchQueue.Last(), StreamEyeM, StreamLook) > 0));
+	}
 	// The ground at one's feet before anything that grows on it: until it is there one hand plants, no more.
 	static const int32 Planters = IdleHands(3, 4, 8);
 	const bool bBareFeet = std::any_of(PatchExchanges.begin(), PatchExchanges.begin() + FMath::Min<size_t>(NearExchanges, PatchExchanges.size()),
 		[](const planet::PatchExchange& Change) { return !Change.reveal.empty(); });
 	const int32 MaxInFlightCells = bBareFeet ? 1 : Planters;
 	// (The hands that no missing land needs. One at least on the way: in a long flight something is always missing.)
-	SharpenPatches(bGiveWay || bBareFeet ? 0 : ChunkLaunchQueue.IsEmpty() ? FMath::Max(1, IdleHands(4, 6, 12) - PendingChunks.Num()) : 1);
+	SharpenPatches(bGiveWay || bBareFeet ? 0 : ChunkLaunchQueue.IsEmpty() ? FMath::Max(1, LandHands - PendingChunks.Num()) : 1);
 	int32 TotalPendingCells = 0;
 	for (const FLayer& Layer : Layers)
 	{
 		TotalPendingCells += Layer.Pending.Num();
 	}
 	TotalPendingCells -= FMath::Min(Stream->Held.Num(), 160); // (those that only wait for their ground keep no hand from planting)
+	int32 HeldWoods = 0; if (bSteadyWoods) { for (const FPlanetCell& Waiting : Stream->Held) { HeldWoods += Waiting.Layer == 0; } }
 	static const bool bSerial = FParse::Param(FCommandLine::Get(),TEXT("SerialCover"));
 	if (bSerial) { CellLaunches.reset(); }
-	const auto Launch = [this](const int32 LayerIndex)
+	const bool bTreesBeside = bFlightWoods || (bSteadyWoods && Model && Model->nature() && (bDark || !bBareFeet) && TerrainDepthAt(planet::normalized(StreamEyeM)) != INDEX_NONE);
+	const auto Launch = [this, bTreesBeside](const int32 LayerIndex)
 	{
 		FLayer& Layer = Layers[LayerIndex];
 		const bool bTrunks = (LayerIndex == Layers.Num() - 1);
@@ -6896,7 +7199,7 @@ void APlanetActor::PumpBackgroundQueues()
 		{
 			const planet::NodeId Node = Layer.LaunchQueue.Pop(EAllowShrinking::No);
 			const uint64 Key = planet::packNodeId(Node);
-			if (!Layer.Wanted.Contains(Key) || Layer.Cells.Contains(Key) || Layer.Pending.Contains(Key))
+			if (!Layer.Wanted.Contains(Key) || (Layer.Cells.Contains(Key) && !(LayerIndex == 0 && NetTrees.Contains(Key))) || Layer.Pending.Contains(Key))
 			{
 				continue;
 			}
@@ -6905,8 +7208,9 @@ void APlanetActor::PumpBackgroundQueues()
 			// relief is visible. Other layers can work in the meantime.
 			// Final terrain, including a naturally coarse distant LOD,
 			// never has to wait. The collision layer follows the trees.
-			if (!bVistaFastUpload && ExchangesLeft > 0 && Stream->bFillingHorizon
-				&& TerrainDepthAt(planet::nodeCenterDirection(Node)) < FMath::Max(6,MaxLevel-7))
+			// (In flight trees are made all the same: they wait beside the queue then, and do not hold up those behind them.)
+			if (!bVistaFastUpload && !(bTreesBeside && LayerIndex == 0) && ExchangesLeft > 0 && Stream->bFillingHorizon
+				&& TerrainDepthAt(planet::nodeCenterDirection(Node)) < FMath::Max(6,FootLevel-7))
 			{
 				Layer.LaunchQueue.Add(Node);
 				return false;
@@ -6916,13 +7220,16 @@ void APlanetActor::PumpBackgroundQueues()
 			// spruce wood stood on bare earth for twenty seconds, 27 cells planted where 200 were due. (-PriorNearPlants)
 			static const bool bNearFirst = !FParse::Param(FCommandLine::Get(), TEXT("PriorNearPlants"));
 			const bool bNear = bNearFirst && planet::length(planet::nodeCenterDirection(Node) - planet::normalized(StreamEyeM)) * Model->radiusM() < 60. + .75 * Layer.CellEdgeM;
-			UE::Tasks::Launch(UE_SOURCE_LOCATION, [Shared = Stream, Node, Key, LayerIndex, bTrunks]()
+			const bool bByNet = LayerIndex == 0 && FlightWoods() && Model->nature()
+				&& planet::length(planet::nodeCenterDirection(Node) * planet::length(StreamEyeM) - StreamEyeM) > NetTreesM + .75 * Layer.CellEdgeM;
+			UE::Tasks::Launch(UE_SOURCE_LOCATION, [Shared = Stream, Node, Key, LayerIndex, bTrunks, bByNet]()
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(SpaceBuildPlanetCell);
 				const int64 Began = LoadCosts::Now();
 				FPlanetCell Cell;
 				Cell.Layer = LayerIndex;
 				Cell.Key = Key;
+				Cell.bByNet = bByNet;
 				if (bTrunks)
 				{
 					BuildTrunkCell(*Shared, Node, Cell);
@@ -6938,20 +7245,58 @@ void APlanetActor::PumpBackgroundQueues()
 				Shared->Cells.Enqueue(MoveTemp(Cell));
 				LoadCosts::Us[LoadCosts::Plants] += LoadCosts::Now() - Began;
 				++LoadCosts::Cells;
-			}, bNear ? UE::Tasks::ETaskPriority::BackgroundHigh : UE::Tasks::ETaskPriority::BackgroundLow);
+			}, bNear || (bTreesBeside && LayerIndex == 0) ? UE::Tasks::ETaskPriority::BackgroundHigh : UE::Tasks::ETaskPriority::BackgroundLow);
 			return true;
 		}
 		return false;
 	};
+	for (; bFlightWoods && TreesAtWork < TreeHands && Launch(0); ++TreesAtWork) {}
+	// (Land in view comes before any wood: in l25flysteady33_hold1 the mountains behind Valehaven came five seconds later than without -SteadyWoods.)
+	const bool bLandInView = !ChunkLaunchQueue.IsEmpty() && (!Sight || SightRank(ChunkLaunchQueue.Last(), StreamEyeM, StreamLook) <= 0);
+	const bool bOwnHands = bSteadyWoods && bTreesBeside && !bFlightWoods && !bSerial && !Layers.IsEmpty(); // (on foot the woods have hands of their own, and herbs and stones keep theirs)
+	if (bOwnHands)
+	{
+		int32 AtWork = FMath::Max(0, Layers[0].Pending.Num() - HeldWoods);
+		TotalPendingCells = FMath::Max(0, TotalPendingCells - AtWork);
+		const int32 Most = bLandInView ? 1 : bDark || (ChunkLaunchQueue.IsEmpty() && PendingChunks.Num() < 2) ? Workers * FMath::Clamp(FMath::RoundToInt32(FApp::GetDeltaTime() / .03), 1, 3) : FMath::Max(1, Workers / 2);
+		for (; AtWork < Most && Launch(0); ++AtWork) {}
+	}
 	int32 Hands = MaxInFlightCells - TotalPendingCells;
+	// (-FeetFirst: the nearest cell of all kinds together, as long as one lies within a stone's throw. Every queue ends with its own nearest.)
+	for (bool bMore = FeetFirst() && !bSerial && Model->nature(); bMore && Hands > 0;)
+	{
+		int32 Of = INDEX_NONE; double Least = 1.e30;
+		const planet::Vec3d Eye = planet::normalized(StreamEyeM);
+		for (int32 Index = 0; Index < Layers.Num(); ++Index)
+		{
+			if (Layers[Index].LaunchQueue.IsEmpty()) { continue; }
+			const planet::Vec3d At = planet::nodeCenterDirection(Layers[Index].LaunchQueue.Last());
+			const double Away = FMath::Min(planet::length(At - Eye), TouchDown.IsSet() ? planet::length(At - *TouchDown) : 1.e30) * Model->radiusM() - .75 * Layers[Index].CellEdgeM;
+			if (Away < Least) { Least = Away; Of = Index; }
+		}
+		bMore = Of != INDEX_NONE && Least < FeetM && Launch(Of);
+		if (bMore) { --Hands; }
+	}
 	// One cell of trees is work for a third of a second, and in turn with fifty kinds of herbs and stones they came too late for a fast flight: painted woods
 	// stood without a tree. On foot one hand is always theirs, and from the air, where no herb is seen, all but one.
 	static const bool bTreesFirst = !FParse::Param(FCommandLine::Get(), TEXT("PriorTreeTurn"));
-	if (bTreesFirst && !bSerial && !Layers.IsEmpty() && Model->nature())
+	if (bTreesFirst && !bOwnHands && !bFlightWoods && !bSerial && !Layers.IsEmpty() && Model->nature())
 	{
-		for (int32 Most = SeenFromM > 60. || Layers[0].CellInstances.Num() < 4 ? FMath::Max(1, MaxInFlightCells - 1) : 1; Hands > 0 && Layers[0].Pending.Num() < Most && Launch(0); --Hands) {}
+		for (int32 Most = SeenFromM > 60. || Layers[0].CellInstances.Num() < 4 ? FMath::Max(1, MaxInFlightCells - 1) : 1; Hands > 0 && Layers[0].Pending.Num() - HeldWoods < Most && Launch(0); --Hands) {}
 	}
 	CellLaunches.schedule(Layers.Num(), Hands, Launch);
+	// How long after the start of the game the woods round the player stand, said once for each distance.
+	static int32 WoodsSaid = 0;
+	static double WoodsAskedAt = 0.;
+	if (bSeenLog && WoodsSaid < 3 && !bGlobe && Model->nature() && !Layers.IsEmpty() && FPlatformTime::Seconds() - WoodsAskedAt > .25)
+	{
+		WoodsAskedAt = FPlatformTime::Seconds();
+		const double Reach = WoodsSaid == 0 ? 1000. : WoodsSaid == 1 ? 2000. : 4000.;
+		const planet::Vec3d Eye = planet::normalized(StreamEyeM);
+		int32 Due = 0, Here = 0;
+		for (const uint64 Key : Layers[0].Wanted) { if (planet::length(planet::nodeCenterDirection(planet::unpackNodeId(Key)) - Eye) * Model->radiusM() < Reach) { ++Due; Here += Layers[0].Cells.Contains(Key) || (Layers[0].CellInstances.Contains(Key)); } }
+		if (Due > 0 && Here == Due) { ++WoodsSaid; UE_LOG(LogTemp, Display, TEXT("[woods] all %d squares within %.0f m stand %.1f s after the start of the game"), Due, Reach, FPlatformTime::Seconds() - GStartTime); }
+	}
 }
 
 void APlanetActor::SetCaravanFrame(const FTransform& City, bool bFringe)
@@ -7109,6 +7454,7 @@ void APlanetActor::ShowFinishedWork()
 	GiveBackPictures();
 	CountryGround::StepFading();
 	StepFarWoods();
+	CountryGround::StepBlades(this, !FieldMode || bFieldFailed, [this](TBitArray<>& Stands) { EachFieldPage([&Stands](const uint64 Page) { Stands[CountryGround::FBlades::At(planet::unpackNodeId(Page))] = true; }); });
 	if (!Layers.IsEmpty()) { CountryGround::StepStanding(this, Layers[0].Cells, [this](TBitArray<>& Stands) { FarWoods::Mark(this, Stands); }); }
 	// Each upload is atomic. Check the time and count limits between
 	// uploads, then report any work item that consumed more than 6 ms.
@@ -7119,15 +7465,26 @@ void APlanetActor::ShowFinishedWork()
 	// Recover a newly exposed horizon quickly, even if a different hemisphere
 	// of this planet has already been rendered.
 	const bool bInitialPlanetFill = ShownChunks.IsEmpty() || ExchangesLeft > 48;
-	const double PatchDeadline = Now + (bVistaFastUpload ? 0.150 : (bInitialPlanetFill ? 0.0060 : 0.0030));
+	for (int32 Index = LeavingTrees.Num() - 1; Index >= 0; --Index)
+	{
+		if (GFrameCounter < LeavingTrees[Index].Key) { continue; }
+		for (const auto& Component : LeavingTrees[Index].Value) { if (Component) { Component->DestroyComponent(); } }
+		LeavingTrees.RemoveAtSwap(Index);
+	}
+	// (-FrameShare: a fixed three milliseconds are one tile a picture, and at sixteen pictures a second the land came at a quarter of the pace of sixty.)
+	static const bool bFrameShare = PlanetUnreal::Bundled(TEXT("FrameShare"));
+	const bool bLept = bFrameShare && Now - LeptAt < 6.; // (nothing but sea is there as yet: half of every picture goes to the land)
+	const double Picture = bFrameShare ? FMath::Clamp(double(FApp::GetDeltaTime()), 0., .08) : 0.;
+	const bool bAtOnce = bVistaFastUpload || (SteadyWoods() && PictureIsDark(GetWorld())); // (nobody sees a long picture)
+	const double PatchDeadline = Now + (bAtOnce ? 0.150 : FMath::Max(bInitialPlanetFill ? 0.0060 : 0.0030, (bLept ? .5 : .14) * Picture));
 	// Just arrived somewhere: two cells in a frame would take a minute to plant it. (Each cell is whole, so the time is what counts.)
 	int32 Unplanted = 0;
 	for (const FLayer& Layer : Layers) { Unplanted += FMath::Max(0, Layer.Wanted.Num() - Layer.Cells.Num()); }
 	const bool bPlanting = Unplanted > 60;
-	const double Deadline = Now + (bVistaFastUpload ? 0.150 : bPlanting ? 0.0050 : 0.0020);
-	int32 PatchesLeft = bVistaFastUpload ? 64 : (bInitialPlanetFill ? 8 : 3);
-	int32 CellsLeft = bVistaFastUpload ? 64 : bPlanting ? 24 : 2;
-	int32 TreeCellsLeft = bVistaFastUpload ? 64 : bPlanting ? 4 : 1;
+	const double Deadline = Now + (bAtOnce ? 0.150 : FMath::Max(bPlanting ? 0.0050 : 0.0020, .12 * Picture));
+	int32 PatchesLeft = bAtOnce ? 64 : (bLept ? 40 : bInitialPlanetFill ? 8 : bFrameShare ? 12 : 3);
+	int32 CellsLeft = bAtOnce ? 64 : bPlanting ? 24 : 2;
+	int32 TreeCellsLeft = bAtOnce ? 64 : SteadyWoods() ? (bPlanting ? 12 : 2) : bPlanting ? 4 : 1;
 	int32 HismCompsUploaded = 0;
 	const TArray<FProcMeshTangent> NoTangents;
 
@@ -7191,7 +7548,7 @@ void APlanetActor::ShowFinishedWork()
 			if (OpenGround) { SourceMaterial = OpenGround; }
 			UMaterialInstanceDynamic* Ground = UMaterialInstanceDynamic::Create(SourceMaterial, Chunk);
 			if (OpenGround) { CountryGround::Bind(Ground, Patch, VisualConfig.Archetype, Model->radiusM(), CountryGround::GrassM(), FarWoods::GroundReachM(this, TreeRangeM(0.)));
-				CountryGround::BindStanding(Ground, this, Layers.IsEmpty() ? 0 : Layers[0].CellLevel, planet::unpackNodeId(Patch.Key)); }
+				CountryGround::BindStanding(Ground, this, Layers.IsEmpty() ? 0 : Layers[0].CellLevel, planet::unpackNodeId(Patch.Key)); CountryGround::BindBlades(Ground, this, planet::unpackNodeId(Patch.Key)); }
 			Ground->SetTextureParameterValue(TEXT("Detail"), Detail);
 			if (!Patch.ErosionMips.IsEmpty())
 			{
@@ -7395,7 +7752,7 @@ void APlanetActor::ShowFinishedWork()
 				if (!Patch.ErosionMips.IsEmpty()) { Ground->SetTextureParameterValue(TEXT("Erosion"), CountryGround::Picture(Patch.ErosionMips, Patch.DetailSize)); }
 				Ground->SetScalarParameterValue(TEXT("Texels"), static_cast<float>(Patch.DetailSize));
 				CountryGround::Bind(Ground, Patch, VisualConfig.Archetype, Model->radiusM(), CountryGround::GrassM(), FarWoods::GroundReachM(this, TreeRangeM(0.)));
-				CountryGround::BindStanding(Ground, this, Layers.IsEmpty() ? 0 : Layers[0].CellLevel, planet::unpackNodeId(Patch.Key));
+				CountryGround::BindStanding(Ground, this, Layers.IsEmpty() ? 0 : Layers[0].CellLevel, planet::unpackNodeId(Patch.Key)); CountryGround::BindBlades(Ground, this, planet::unpackNodeId(Patch.Key));
 				CountryGround::GoOver(Ground, Past);
 			}
 			continue;
@@ -7441,7 +7798,7 @@ void APlanetActor::ShowFinishedWork()
 		// The two finest levels, which is the ground within a stone's throw of the camera, are
 		// solid: things can stand on them and be hit. Their collision is prepared off the game thread.
 		const int32 PatchLevel = static_cast<int32>(planet::unpackNodeId(Patch.Key).level);
-		const bool bSolid = PatchLevel >= MaxLevel - 1;
+		const bool bSolid = PatchLevel >= FootLevel - 1;
 		Chunk->bUseAsyncCooking = true;
 		Chunk->SetCollisionObjectType(ECC_WorldStatic);
 		Chunk->SetCollisionResponseToAllChannels(ECR_Block);
@@ -7457,18 +7814,19 @@ void APlanetActor::ShowFinishedWork()
 		Chunk->bNeverDistanceCull = true;
 		Chunk->bTreatAsBackgroundForOcclusion = true;
 		Chunk->SetBoundsScale(1.4f);
-		// The planet-wide shells share too many pages with the sky for VSM.
-		// Restrict terrain casters to the requested local LOD rings. Water
-		// sections share a component with their bed and must stay transparent.
+		// The planet-wide shells share too many pages with the sky for VSM, so only the finer rings of tiles may cast a shadow, and until now none did: what looked like the shadow of a hill was
+		// that of the trees on it, and at a low sun a bare crest or a missing square of wood left a straight lane of light across the whole valley (seen from 1,500 m, 30 December).
+		// -HillShadows: every tile of up to six kilometres casts, those with water too (the engine never lets water itself cast). Until seen. -SunRidges=n: the n finest rings, none with water.
+		static const bool bHills = FParse::Param(FCommandLine::Get(), TEXT("HillShadows"));
 		static const int32 ShadowRings = []()
 		{
 			int32 Depth = 0;
-			FParse::Value(FCommandLine::Get(), TEXT("SunRidges="), Depth);
-			return FMath::Clamp(Depth, 0, 8);
+			if (!FParse::Value(FCommandLine::Get(), TEXT("SunRidges="), Depth) && FParse::Param(FCommandLine::Get(), TEXT("HillShadows"))) { Depth = 9; }
+			return FMath::Clamp(Depth, 0, 9);
 		}();
 		static const bool bSkipAirless = FParse::Param(FCommandLine::Get(), TEXT("BareNoShadow"));
-		Chunk->SetCastShadow(ShadowRings > 0 && PatchLevel > MaxLevel - ShadowRings
-			&& Patch.SeaVertices.IsEmpty() && !(bBare && bSkipAirless));
+		Chunk->SetCastShadow(ShadowRings > 0 && PatchLevel > FootLevel - ShadowRings
+			&& (bHills || Patch.SeaVertices.IsEmpty()) && !(bBare && bSkipAirless));
 		Chunk->bUseAsOccluder = true;
 		// Hidden until the whole set it belongs to is ready.
 		if (!Standing) { Chunk->SetVisibility(false); }
@@ -7506,9 +7864,15 @@ void APlanetActor::ShowFinishedWork()
 			Chunk->SetMaterial(2, Chunk->GetMaterial(0));
 		}
 		else if (Standing && Chunk->GetNumSections() > 2) { Chunk->ClearMeshSection(2); }
+		if (Patch.FieldGround && Patch.FieldGround->later)
+		{
+			const auto Biomes = Stream->BiomeRegistry; // (kept alive by the tile: it is asked long after this upload)
+			Patch.FieldGround->later->biomes = std::shared_ptr<const planet::BiomeRegistry>(Biomes.Get(), [Biomes](const planet::BiomeRegistry*) {});
+		}
 		if (FieldMode && FieldMode != 3 && Patch.FieldGround) { FieldGround.Add(Patch.Key, MoveTemp(Patch.FieldGround)); }
 		if (!Standing)
 		{
+			if (FlightTiles()) { LandErrors.Add(Patch.Key, Patch.Error); }
 			ReadyChunks.Add(Patch.Key, Chunk);
 			LandedUs.Add(Patch.Key, LoadCosts::Now());
 			if (Patch.bDraft) { DraftChunks.Add(Patch.Key); }
@@ -7527,6 +7891,113 @@ void APlanetActor::ShowFinishedWork()
 	// A cell goes down once the ground under it is what it is meant to be. (On a coarse stand-in its stones hung in the air until the
 	// fine ground came.)
 	static const bool bLooseCover = FParse::Param(FCommandLine::Get(), TEXT("LooseCover"));
+	// Whether trees would stand in the air: a tile that is late cuts the tops off ridges, and a strip of sky showed under the wood. Asked at five places of the cell, against the tile that lies there; anew only
+	// when another tile does. Where no finer one is due the trees stand as they are. (Two points of the screen are let pass.)
+	struct FHang { uint32 Tiles = 0; bool bHangs = false; };
+	static TMap<uint64, FHang> Hang;
+	static const planet::TerrainModel* HangOn = nullptr;
+	if (Hang.Num() > 4000 || HangOn != Model.Get()) { Hang.Reset(); HangOn = Model.Get(); }
+	int32 Fresh = 0;
+	// (-FirmWoods: asked where trees really stand, at the highest of every sixteenth of the cell, also where no finer land is due and at the far corners of a cell whose near edge is right. The wood stays painted there until its land is right.
+	// Until seen.)
+	static const bool bFirm = PlanetUnreal::Bundled(TEXT("FirmWoods"));
+	using FSpots = TArray<planet::Vec3d, TInlineAllocator<16>>;
+	static TMap<uint64, planet::ChunkMeshParams> TilePlans; // (how a tile is drawn; judging it costs eighty questions to the land)
+	if (TilePlans.Num() > 6000 || Hang.IsEmpty()) { TilePlans.Reset(); }
+	static TMap<uint64, FSpots> TreeSpots;
+	if (TreeSpots.Num() > 12000) { TreeSpots.Reset(); }
+	// How far the land is drawn below each of those trees is kept, and asked again only under a tree whose tile has changed: by whole cells, three to a picture, the standing woods took every turn while land
+	// streamed in, and up to three hundred made squares waited over ground that had long been right (seen on 29 December). A picture gives it a millisecond, half of that to the woods that stand.
+	struct FFooting { TArray<uint32, TInlineAllocator<16>> Tile; TArray<float, TInlineAllocator<16>> Land, Gap; };
+	static TMap<uint64, FFooting> Footings;
+	static const planet::TerrainModel* FootingsOn = nullptr;
+	if (Footings.Num() > 6000 || FootingsOn != Model.Get()) { Footings.Reset(); FootingsOn = Model.Get(); }
+	double JudgedS = 0.;
+	const auto StandsWell = [&](const uint64 Key, const FSpots& At, const double UntilS) // 0 yes, 1 no, 2 not known yet
+	{
+		FFooting& Known = Footings.FindOrAdd(Key);
+		if (Known.Tile.Num() != At.Num()) { Known.Tile.Init(0, At.Num()); Known.Land.Init(MAX_flt, At.Num()); Known.Gap.Init(0.f, At.Num()); }
+		bool bOpen = false;
+		for (int32 K = 0; K < At.Num(); ++K)
+		{
+			const int32 Level = TerrainDepthAt(At[K]);
+			if (Level == INDEX_NONE) { return 1; }
+			const planet::NodeId Tile = planet::nodeContaining(At[K], Level);
+			const uint64 TileKey = planet::packNodeId(Tile);
+			const bool bCoarse = CoarseChunks.Contains(TileKey);
+			const uint32 Lies = 2u * uint32(Level) + (bCoarse ? 1u : 0u) + 1u;
+			if (Known.Tile[K] != Lies)
+			{
+				if (Level >= MaxLevel - 1) { Known.Gap[K] = 0.f; } // (the finest tiles are the land itself)
+				else
+				{
+					if (JudgedS > UntilS) { bOpen = true; continue; }
+					const double From = FPlatformTime::Seconds();
+					const planet::ChunkMeshParams* Drawn = TilePlans.Find(TileKey);
+					planet::ChunkMeshParams Plan = Drawn ? *Drawn : TilePlans.Add(TileKey, planet::strataLandscape(*Model, Tile));
+					if (Plan.strataEdge > 0 && bCoarse) { Plan.resolution = Plan.strataEdge; }
+					if (Known.Land[K] == MAX_flt) { Known.Land[K] = float(Model->heightAt(At[K], 8.)); }
+					Known.Gap[K] = Known.Land[K] - float(planet::drawnLandM(*Model, Tile, Plan, At[K]));
+					JudgedS += FPlatformTime::Seconds() - From;
+				}
+				Known.Tile[K] = Lies;
+			}
+			if (Known.Gap[K] > FMath::Max(3., .0024 * planet::length(At[K] * planet::length(StreamEyeM) - StreamEyeM))) { return 1; } // (two and a half points of the screen)
+		}
+		return bOpen ? 2 : 0;
+	};
+	static const bool bByTrees = bFirm && !FParse::Param(FCommandLine::Get(), TEXT("PriorFooting"));
+	const auto Hangs = [&](const planet::NodeId& Node, const double Away)
+	{
+		if (const FSpots* Trees = bByTrees ? TreeSpots.Find(planet::packNodeId(Node)) : nullptr) { return StandsWell(planet::packNodeId(Node), *Trees, .001) != 0; }
+		const planet::NodeBounds Box = planet::nodeBounds(Node);
+		constexpr double Places[5][2] = {{.5, .5}, {.15, .15}, {.85, .15}, {.15, .85}, {.85, .85}};
+		const uint64 Key = planet::packNodeId(Node);
+		FSpots At; TArray<int32, TInlineAllocator<16>> Lies; uint32 Tiles = 1; bool bToCome = false;
+		if (const FSpots* Trees = bFirm ? TreeSpots.Find(Key) : nullptr) { At = *Trees; }
+		else { for (const auto& Place : Places) { At.Add(planet::faceUvToDirection(Node.face, Box.u0 + Place[0] * Box.size, Box.v0 + Place[1] * Box.size)); } }
+		for (const planet::Vec3d& Spot : At)
+		{
+			const int32 Level = TerrainDepthAt(Spot);
+			if (Level == INDEX_NONE) { return true; }
+			Lies.Add(Level);
+			Tiles = Tiles * 33 + uint32(Level) + (bFirm && CoarseChunks.Contains(planet::packNodeId(planet::nodeContaining(Spot, Level))) ? 17 : 0);
+			bToCome |= IsGroundToCome(Spot);
+		}
+		if (bFirm) { Tiles = Tiles * 33 + uint32(FMath::Clamp(Away * .001, 0., 15.)); } // (what is a point on the screen from far off is a gap from near)
+		else if (!bToCome) { return false; }
+		if (const FHang* Known = Hang.Find(Key); Known && Known->Tiles == Tiles) { return Known->bHangs; }
+		if (++Fresh > (bFirm ? 3 : 6)) { return true; } // (the rest in the next pictures)
+		bool bHangs = false;
+		for (int32 K = 0; K < At.Num() && !bHangs; ++K)
+		{
+			if (bFirm && Lies[K] >= MaxLevel - 1) { continue; } // (the finest tiles are the land itself)
+			const planet::NodeId Tile = planet::nodeContaining(At[K], Lies[K]);
+			double Drawn = 0.;
+			if (bFirm)
+			{
+				const uint64 TileKey = planet::packNodeId(Tile);
+				const planet::ChunkMeshParams* Known = TilePlans.Find(TileKey);
+				planet::ChunkMeshParams Plan = Known ? *Known : TilePlans.Add(TileKey, planet::strataLandscape(*Model, Tile));
+				if (Plan.strataEdge > 0 && CoarseChunks.Contains(TileKey)) { Plan.resolution = Plan.strataEdge; }
+				Drawn = planet::drawnLandM(*Model, Tile, Plan, At[K]);
+			}
+			else
+			{
+			const planet::NodeBounds Area = planet::nodeBounds(Tile);
+			const planet::FaceUv Uv = planet::directionToFaceUv(At[K]);
+			const int32 Cells = planet::landscapeResolution(*Model, Tile);
+			const double Wave = planet::shownWavelengthM(*Model, Tile, Cells), X = FMath::Clamp((Uv.u - Area.u0) / Area.size, 0., 1.) * Cells, Y = FMath::Clamp((Uv.v - Area.v0) / Area.size, 0., 1.) * Cells;
+			const int32 I = FMath::Min(Cells - 1, int32(X)), J = FMath::Min(Cells - 1, int32(Y));
+			const auto High = [&](const int32 A, const int32 B) { return Model->heightDrawn(planet::faceUvToDirection(Tile.face, Area.u0 + Area.size * A / Cells, Area.v0 + Area.size * B / Cells), Wave); };
+			Drawn = FMath::Lerp(FMath::Lerp(High(I, J), High(I + 1, J), X - I), FMath::Lerp(High(I, J + 1), High(I + 1, J + 1), X - I), Y - J);
+			}
+			const double Far = bFirm ? planet::length(At[K] * planet::length(StreamEyeM) - StreamEyeM) : Away;
+			bHangs = Model->heightAt(At[K], 8.) - Drawn > FMath::Max(3., (bFirm ? .0024 : .0012) * Far); // (-FirmWoods: two and a half points of the screen)
+		}
+		Hang.Add(Key, {Tiles, bHangs});
+		return bHangs;
+	};
 	const auto Waits = [&](const FPlanetCell& Of)
 	{
 		if (bLooseCover || !Model->nature() || !Layers.IsValidIndex(Of.Layer) || !Layers[Of.Layer].Wanted.Contains(Of.Key)) { return false; }
@@ -7537,8 +8008,34 @@ void APlanetActor::ShowFinishedWork()
 		static const bool bTreesByNear = !FParse::Param(FCommandLine::Get(), TEXT("PriorTreesByNear"));
 		if (bTreesByNear && Of.Layer == 0)
 		{
+			if (bFirm && FlightWoods() && !TreeSpots.Contains(Of.Key))
+			{
+				FSpots& Spots = TreeSpots.Add(Of.Key);
+				double Highest[16]; planet::Vec3d Top[16];
+				for (double& One : Highest) { One = -1.; }
+				for (const TArray<FTransform>& Kind : Of.Transforms)
+				{
+					for (const FTransform& Tree : Kind)
+					{
+						const planet::Vec3d Stands = PlanetUnreal::ToPlanetPosition(Of.OriginCm + Tree.GetLocation()), Dir = planet::normalized(Stands);
+						const planet::FaceUv Uv = planet::directionToFaceUv(Dir);
+						const int32 Part = FMath::Clamp(int32(4. * (Uv.u - Box.u0) / Box.size), 0, 3) + 4 * FMath::Clamp(int32(4. * (Uv.v - Box.v0) / Box.size), 0, 3);
+						if (const double High = planet::length(Stands); High > Highest[Part]) { Highest[Part] = High; Top[Part] = Dir; }
+					}
+				}
+				for (int32 Part = 0; Part < 16; ++Part) { if (Highest[Part] > 0.) { Spots.Add(Top[Part]); } }
+			}
 			const planet::Vec3d Eye = planet::normalized(StreamEyeM);
 			const planet::FaceUv At = planet::directionToFaceUv(Eye);
+			if (FlightWoods())
+			{
+				// Far off nearly right ground is enough: a tile not much longer than its distance lies within a metre or two of the land, a point on the screen, and the trees stand
+				// right already when the finer one comes. (Every tile in view was always one or two steps behind, so no wood was ever let down.)
+				const planet::Vec3d Near = At.face != int(Node.face) ? planet::nodeCenterDirection(Node) : planet::faceUvToDirection(Node.face, FMath::Clamp(At.u, Box.u0, Box.u0 + Box.size), FMath::Clamp(At.v, Box.v0, Box.v0 + Box.size));
+				const double Away = planet::length(Near * planet::length(StreamEyeM) - StreamEyeM);
+				if (const int32 Lies = TerrainDepthAt(Near); Away > 450. && Lies != INDEX_NONE && planet::nodeEdgeLengthM(planet::nodeContaining(Near, Lies), Model->radiusM()) < 1.6 * Away) { return Hangs(Node, Away); }
+				if (bFirm && Hangs(Node, Away)) { return true; }
+			}
 			if (At.face != int(Node.face)) { return IsGroundToCome(planet::nodeCenterDirection(Node)); }
 			return IsGroundToCome(planet::faceUvToDirection(Node.face, FMath::Clamp(At.u, Box.u0 + .02 * Box.size, Box.u0 + .98 * Box.size), FMath::Clamp(At.v, Box.v0 + .02 * Box.size, Box.v0 + .98 * Box.size)));
 		}
@@ -7561,6 +8058,110 @@ void APlanetActor::ShowFinishedWork()
 		for (const double U : {.1, .9}) { for (const double V : {.1, .9}) { if (IsGroundToCome(planet::faceUvToDirection(Node.face, Box.u0 + U * Box.size, Box.v0 + V * Box.size))) { return true; } } }
 		return IsGroundToCome(planet::nodeCenterDirection(Node));
 	};
+	// Those that stand already, a few in each picture: hidden while their land is coarser than they were planted for, shown again when it is right.
+	if (bFirm && FlightWoods() && Model->nature() && !Layers.IsEmpty() && !Layers[0].Cells.IsEmpty())
+	{
+		static TArray<uint64> Round;
+		if (Round.IsEmpty()) { Layers[0].Cells.GetKeys(Round); }
+		for (int32 Look = 0; Look < 12 && !Round.IsEmpty(); ++Look)
+		{
+			const uint64 Key = Round.Pop(EAllowShrinking::No);
+			const auto* Standing = Layers[0].Cells.Find(Key);
+			if (!Standing || Standing->IsEmpty()) { continue; }
+			const planet::NodeId Node = planet::unpackNodeId(Key);
+			const double Away = planet::length(planet::nodeCenterDirection(Node) * planet::length(StreamEyeM) - StreamEyeM);
+			const int32 Before = Fresh;
+			const FSpots* Trees = bByTrees && Away > 1200. ? TreeSpots.Find(Key) : nullptr;
+			const int32 Stands = Trees ? StandsWell(Key, *Trees, .0005) : 0;
+			if (Stands == 2) { Round.Push(Key); break; } // (known in one of the next pictures)
+			const bool bAir = Trees ? Stands == 1 : Away > 1200. && Hangs(Node, Away);
+			if (Fresh > 3 && bAir && Before != Fresh) { break; } // (not asked, only put off)
+			bool bTurned = false;
+			for (const auto& Component : *Standing) { if (Component && Component->IsVisible() == bAir) { Component->SetVisibility(!bAir); bTurned = true; } }
+			// (A film counts these: more than a few near ones in view would be popping of a new kind.)
+			static const bool bTold = FString(FCommandLine::Get()).Contains(TEXT("-SeenLog="));
+			if (bTurned && bTold)
+			{
+				const planet::Vec3d Off = planet::nodeCenterDirection(Node) * planet::length(StreamEyeM) - StreamEyeM;
+				UE_LOG(LogTemp, Display, TEXT("[woods] a standing patch %s at %.0f m, %s"), bAir ? TEXT("hidden") : TEXT("shown again"), Away, PlanetUnreal::Direction(Off).Dot(StreamLook) > .8 * Away ? TEXT("in view") : TEXT("out of view"));
+			}
+		}
+	}
+	// Where the next square of trees does not stand yet, the wood ended on a line as straight as a ruler. (-RaggedWoods: near such a side each tree has a distance of its own to it, up to a third of the
+	// square, and what stands nearer waits. The painted wood runs on under it for as far. As soon as the next square stands all of them come, so a wood that has grown is not a tree
+	// thinner for it, and nothing more has to be reckoned. Until seen.)
+	static const bool bRagged = FParse::Param(FCommandLine::Get(), TEXT("RaggedWoods"));
+	struct FEdgeTrees { TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent> Into; FVector OriginCm; TArray<FTransform> Trees; };
+	struct FEdge { uint8 Bare = 0; TArray<FEdgeTrees> Parts; };
+	static TMap<const APlanetActor*, TMap<uint64, FEdge>> AllEdges;
+	TMap<uint64, FEdge>* Edges = bRagged && !Layers.IsEmpty() ? &AllEdges.FindOrAdd(this) : nullptr;
+	const auto BareSides = [&](const uint64 Key) // 1, 2: before and behind in u, 4, 8: in v
+	{
+		const planet::NodeId Node = planet::unpackNodeId(Key);
+		const uint32 Last = (1u << Node.level) - 1u;
+		uint8 Bare = 0;
+		for (int32 Side = 0; Side < 4; ++Side)
+		{
+			planet::NodeId Beside = Node;
+			uint32& At = Side < 2 ? Beside.x : Beside.y;
+			if (Side & 1 ? At >= Last : At == 0) { continue; } // (over an edge of the cube nothing waits)
+			At += Side & 1 ? 1 : -1;
+			if (!Layers[0].Cells.Contains(planet::packNodeId(Beside))) { Bare |= uint8(1 << Side); }
+		}
+		return Bare;
+	};
+	const auto Keeps = [&](const planet::NodeBounds& Box, const FVector& AtCm, const uint8 Bare)
+	{
+		const planet::Vec3d Dir = planet::normalized(PlanetUnreal::ToPlanetPosition(AtCm));
+		const planet::FaceUv Uv = planet::directionToFaceUv(Dir);
+		const double U = (Uv.u - Box.u0) / Box.size, V = (Uv.v - Box.v0) / Box.size, Off[4] = {U, 1. - U, V, 1. - V};
+		double Nearest = 1.;
+		for (int32 Side = 0; Side < 4; ++Side) { if (Bare & (1 << Side)) { Nearest = FMath::Min(Nearest, Off[Side]); } }
+		if (Nearest >= .334) { return true; }
+		// (Tongues and bays some 150 m wide, and every tree by its own lot.)
+		const double Wave = planet::saturate(.5 + .9 * planet::gradientNoise3(Dir * (Model->radiusM() / 150.), 7717u));
+		const double Lot = planet::hashToUnit(planet::mix64(uint64(FMath::RoundToInt64(AtCm.X)) * 73856093ull ^ uint64(FMath::RoundToInt64(AtCm.Y)) * 19349663ull ^ uint64(FMath::RoundToInt64(AtCm.Z)) * 83492791ull));
+		return Nearest >= .333 * (.55 * Wave + .45 * Lot);
+	};
+	if (Edges)
+	{
+		// (Two squares a picture were too few where pictures are slow: from 3 km bare lanes lay straight through a wood that already stood on both sides of them, 29 December. Now as many as fit into
+		// two milliseconds, and always two.)
+		int32 Done = 0;
+		const double Until = FPlatformTime::Seconds() + .002;
+		for (auto It = Edges->CreateIterator(); It && (Done < 2 || FPlatformTime::Seconds() < Until); ++It)
+		{
+			if (!Layers[0].Cells.Contains(It.Key())) { It.RemoveCurrent(); continue; }
+			FEdge& Edge = It.Value();
+			const uint8 Bare = BareSides(It.Key()) & Edge.Bare; // (what stood once and has gone again takes no tree away)
+			if (Bare == Edge.Bare) { continue; }
+			bool bBusy = false;
+			for (const FEdgeTrees& Part : Edge.Parts) { bBusy |= Part.Into.IsValid() && Part.Into->IsAsyncBuilding(); }
+			if (bBusy) { continue; }
+			Edge.Bare = Bare; ++Done;
+			const planet::NodeBounds Box = planet::nodeBounds(planet::unpackNodeId(It.Key()));
+			int32 Came = 0;
+			for (FEdgeTrees& Part : Edge.Parts)
+			{
+				UHierarchicalInstancedStaticMeshComponent* Into = Part.Into.Get();
+				if (!Into) { Part.Trees.Reset(); continue; }
+				TArray<FTransform> Comes;
+				for (int32 I = Part.Trees.Num() - 1; I >= 0; --I)
+				{
+					if (!Bare || Keeps(Box, Part.OriginCm + Part.Trees[I].GetLocation(), Bare)) { Comes.Add(Part.Trees[I]); Part.Trees.RemoveAtSwap(I, 1, EAllowShrinking::No); }
+				}
+				if (Comes.IsEmpty()) { continue; }
+				ApplyClearingsToTransforms(Part.OriginCm, Comes, Into, true, true, nullptr, Into->GetInstanceCount());
+				Into->AddInstances(Comes, false, false, false);
+				Into->BuildTreeIfOutdated(true, false);
+				Into->MarkRenderStateDirty();
+				Came += Comes.Num();
+			}
+			Layers[0].CellInstances.FindOrAdd(It.Key()) += Came;
+			TreeCount += Came;
+			if (!Bare) { It.RemoveCurrent(); }
+		}
+	}
 	int32 Asked = 0;
 	const auto Next = [&](FPlanetCell& Into)
 	{
@@ -7588,10 +8189,19 @@ void APlanetActor::ShowFinishedWork()
 		}
 		FLayer& Layer = Layers[Cell.Layer];
 		Layer.Pending.Remove(Cell.Key);
-		if (!Layer.Wanted.Contains(Cell.Key) || Layer.Cells.Contains(Cell.Key))
+		const bool bAgain = Cell.Layer == 0 && !Cell.bByNet && NetTrees.Contains(Cell.Key); // the same trees, now on the land itself
+		if (!Layer.Wanted.Contains(Cell.Key) || (Layer.Cells.Contains(Cell.Key) && !bAgain))
 		{
 			continue;
 		}
+		if (bAgain && Layer.Cells.Contains(Cell.Key))
+		{
+			// (Those on the net stay for some pictures more, until the new ones are surely drawn.)
+			TreeCount -= Layer.CellInstances.FindRef(Cell.Key);
+			LeavingTrees.Emplace(GFrameCounter + 8, MoveTemp(Layer.Cells[Cell.Key]));
+			Layer.Cells.Remove(Cell.Key); Layer.CellInstances.Remove(Cell.Key);
+		}
+		if (Cell.Layer == 0) { if (Cell.bByNet) { NetTrees.Add(Cell.Key); } else { NetTrees.Remove(Cell.Key); } }
 		TRACE_CPUPROFILER_EVENT_SCOPE(SpaceUploadCover);
 		const double BeginCell = FPlatformTime::Seconds();
 		const bool bTrees = Cell.Layer == 0;
@@ -7599,9 +8209,26 @@ void APlanetActor::ShowFinishedWork()
 		const FCoverKind* Kind = bTrees || bTrunks ? nullptr : &Stream->Kinds[Cell.Layer - 1];
 		TArray<TObjectPtr<UHierarchicalInstancedStaticMeshComponent>>& Components = Layer.Cells.Add(Cell.Key);
 		int32 Total = 0;
+		uint8 Bare = 0;
+		if (Edges && bTrees)
+		{
+			Edges->Remove(Cell.Key);
+			// (Near the eye a square stands whole at once.)
+			if (!bAgain && planet::length(planet::nodeCenterDirection(planet::unpackNodeId(Cell.Key)) * planet::length(StreamEyeM) - StreamEyeM) > 1500.) { Bare = BareSides(Cell.Key); }
+			if (Bare) { Edges->Add(Cell.Key).Bare = Bare; }
+		}
 		for (int32 Index = 0; Index < Cell.Transforms.Num(); ++Index)
 		{
 			TArray<FTransform>& Transforms = Cell.Transforms[Index];
+			TArray<FTransform> Waiting;
+			if (Bare)
+			{
+				const planet::NodeBounds Box = planet::nodeBounds(planet::unpackNodeId(Cell.Key));
+				for (int32 I = Transforms.Num() - 1; I > 0; --I) // (one stays, for the others to come to)
+				{
+					if (!Keeps(Box, Cell.OriginCm + Transforms[I].GetLocation(), Bare)) { Waiting.Add(Transforms[I]); Transforms.RemoveAtSwap(I, 1, EAllowShrinking::No); }
+				}
+			}
 			if (Transforms.IsEmpty())
 			{
 				continue;
@@ -7704,7 +8331,9 @@ void APlanetActor::ShowFinishedWork()
 				if (Instances->bEvaluateWorldPositionOffset && Stream->TreeAssets.IsValidIndex(Index)) { Instances->SetDefaultCustomPrimitiveDataFloat(0, float(Stream->TreeAssets[Index].HeightM)); } // (its shade knows how high in the crown a leaf is: wild_plant.hlsl)
 				static const bool bPriorSwayRead = FParse::Param(FCommandLine::Get(), TEXT("PriorSwayRead")); // for comparison: crowns drawn as voxels tell of a motion they do not make
 				static const bool bTrueSwayRead = !bPriorSwayRead && FParse::Param(FCommandLine::Get(), TEXT("TrueSwayRead")), bSteadySway = FParse::Param(FCommandLine::Get(), TEXT("SteadySway"));
-				Instances->SetDefaultCustomPrimitiveDataFloat(1, (bTrueSwayRead ? 1.f : 0.f) + (bSteadySway ? 2.f : 0.f) + (FParse::Param(FCommandLine::Get(), TEXT("SnowedRoots")) ? 4.f : 0.f));
+				Instances->SetDefaultCustomPrimitiveDataFloat(1, (bTrueSwayRead ? 1.f : 0.f) + (bSteadySway ? 2.f : 0.f) + (FParse::Param(FCommandLine::Get(), TEXT("SnowedRoots")) ? 4.f : 0.f) + (FParse::Param(FCommandLine::Get(), TEXT("PriorShinyCrowns")) || !PlanetUnreal::NewWoodMaterials() ? 0.f : 8.f)
+					+ (PlanetUnreal::Bundled(TEXT("GreenTwigs")) && PlanetUnreal::NewWoodMaterials() && Stream->TreeAssets.IsValidIndex(Index) && !Stream->TreeAssets[Index].bDead ? 16.f : 0.f)
+					+ (FParse::Param(FCommandLine::Get(), TEXT("EvenCrowns")) && PlanetUnreal::NewWoodMaterials() ? 32.f : 0.f)); // (far crowns without gloss on every side, not toward the sun alone)
 				// (-StillCrowns=metres: crowns drawn as voxels stand still, yet told of the sway of their leaves, and the picture wiped them soft and pale. Not judged yet.)
 				static const int32 SwayCm = [] { float M = 0.f; return FParse::Value(FCommandLine::Get(), TEXT("StillCrowns="), M) && M > 0.f ? FMath::RoundToInt32(M * 100.f) : 11000; }();
 				Instances->WorldPositionOffsetDisableDistance = FMath::Min(SwayCm, 11000);
@@ -7776,7 +8405,7 @@ void APlanetActor::ShowFinishedWork()
 					Instances->bEvaluateWorldPositionOffset = GetPathNameSafe(Instances->GetStaticMesh()).StartsWith(WildFolder);
 					static const int32 LowSwayCm = [] { float M = 0.f; return FParse::Value(FCommandLine::Get(), TEXT("StillCrowns="), M) && M > 0.f ? FMath::RoundToInt32(M * 100.f) : 3500; }();
 					Instances->WorldPositionOffsetDisableDistance = FMath::Min(LowSwayCm, 3500);
-					Instances->SetDefaultCustomPrimitiveDataFloat(1, (FParse::Param(FCommandLine::Get(), TEXT("TrueSwayRead")) ? 1.f : 0.f) + (FParse::Param(FCommandLine::Get(), TEXT("SteadySway")) ? 2.f : 0.f)); // (as for the trees above)
+					Instances->SetDefaultCustomPrimitiveDataFloat(1, (FParse::Param(FCommandLine::Get(), TEXT("TrueSwayRead")) ? 1.f : 0.f) + (FParse::Param(FCommandLine::Get(), TEXT("SteadySway")) ? 2.f : 0.f) + (FParse::Param(FCommandLine::Get(), TEXT("PriorShinyCrowns")) || !PlanetUnreal::NewWoodMaterials() ? 0.f : 8.f)); // (as for the trees above)
 					if (Kind->bCliffFormation)
 					{
 						Instances->bAffectDistanceFieldLighting = false;
@@ -8019,6 +8648,7 @@ void APlanetActor::ShowFinishedWork()
 			Components.Add(Instances);
 			++HismCompsUploaded;
 			Total += Transforms.Num();
+			if (!Waiting.IsEmpty()) { Edges->FindChecked(Cell.Key).Parts.Add({Instances, Cell.OriginCm, MoveTemp(Waiting)}); }
 		}
 		const double AwayM = bTraceUploads ? planet::length(planet::nodeCenterDirection(planet::unpackNodeId(Cell.Key)) * planet::length(StreamEyeM) - StreamEyeM) : 0.;
 		if (bTraceUploads && (FPlatformTime::Seconds() - BeginCell > .006 || (bTrees && Total > 0 && AwayM < 600.)))
@@ -8037,7 +8667,7 @@ void APlanetActor::ShowFinishedWork()
 		{
 			Layer.CellInstances[Cell.Key] = 0; // trunks are not counted with what is drawn
 		}
-		if (!bVistaFastUpload && Total > 0)
+		if (!bAtOnce && Total > 0)
 		{
 			if (bTrees)
 			{
@@ -8049,7 +8679,7 @@ void APlanetActor::ShowFinishedWork()
 					break;
 				}
 			}
-			if (HismCompsUploaded >= (bPlanting ? 40 : 6))
+			if (HismCompsUploaded >= (bPlanting ? (SteadyWoods() ? 120 : 40) : 6))
 			{
 				break;
 			}
@@ -8081,7 +8711,7 @@ void APlanetActor::PromoteReadyTerrainChunks(bool bRetargeted)
 	// cross-planet teleport never stalls the Vulkan RenderThread (#19 Kharis, #34 Vesper).
 	if (!PendingDestroyChunks.IsEmpty())
 	{
-		const int32 DestroyBudget = bVistaFastUpload ? PendingDestroyChunks.Num() : FMath::Min(PendingDestroyChunks.Num(), 3);
+		const int32 DestroyBudget = bVistaFastUpload ? PendingDestroyChunks.Num() : FMath::Min(PendingDestroyChunks.Num(), Stream->bFlying ? 10 : 3);
 		for (int32 Idx = 0; Idx < DestroyBudget; ++Idx)
 		{
 			TObjectPtr<UProceduralMeshComponent> Retired = PendingDestroyChunks.Pop(EAllowShrinking::No);
@@ -8107,7 +8737,8 @@ void APlanetActor::PromoteReadyTerrainChunks(bool bRetargeted)
 	if (WantedChunks.IsEmpty()) { return; }
 	// An exchange is atomic only over its own footprint. Neither another
 	// hillside nor a grass asset request can hold a completed split back.
-	const int32 MaxSwaps = bVistaFastUpload ? 1024 : (!bHasCamera ? 16 : 6);
+	// (-FlightTiles: groups of four, three of them in a picture. One group of sixteen a picture was the limit as soon as the workers were fast enough.)
+	const int32 MaxSwaps = bVistaFastUpload ? 1024 : (!bHasCamera || Stream->bFlying ? 16 : 6);
 	TArray<uint64,TInlineAllocator<16>> ChangedTiles;
 	if (!ReadyChunks.IsEmpty())
 	{
@@ -8201,6 +8832,63 @@ static planet::LodParams TerrainLevels(const planet::TerrainModel& Model, bool b
 int32 APlanetActor::RequestedTerrainDepth(const planet::Vec3d& Eye, double AltitudeM) const
 {
 	return planet::eyeLeaf(planet::normalized(Eye), AltitudeM, TerrainLevels(*Model, Stream->bBuildWater, MaxLevel)).level;
+}
+
+void APlanetActor::WriteSeen(const FString& File, const planet::Vec3d& Eye, const planet::Vec3d& Look, const int32 Leg, const double Seconds) const
+{
+	TArray<uint8> Out;
+	const auto Put = [&Out](const auto& Value) { Out.Append(reinterpret_cast<const uint8*>(&Value), sizeof(Value)); };
+	const int32 Trees = Layers.IsEmpty() ? 0 : Layers[0].Cells.Num(), Wanted = Layers.IsEmpty() ? 0 : Layers[0].Wanted.Num();
+	Put(int32(0x4e454553)); Put(Leg); Put(Seconds); Put(Eye.x); Put(Eye.y); Put(Eye.z); Put(Look.x); Put(Look.y); Put(Look.z);
+	Put(ShownChunks.Num()); Put(Trees); Put(Wanted); Put(int32(0));
+	for (const auto& Pair : ShownChunks) { Put(Pair.Key); }
+	if (!Layers.IsEmpty()) { for (const auto& Pair : Layers[0].Cells) { Put(Pair.Key); } }
+	FFileHelper::SaveArrayToFile(Out, *File, &IFileManager::Get(), FILEWRITE_Append);
+}
+
+float APlanetActor::TreesWithin(const planet::Vec3d& Dir, const double RangeM) const
+{
+	if (Layers.IsEmpty()) { return 1.f; }
+	int32 All = 0, Stand = 0;
+	for (const planet::NodeId& Node : NodesAround(Dir, Model->radiusM(), Layers[0].CellLevel, RangeM))
+	{
+		if (planet::length(planet::nodeCenterDirection(Node) - Dir) * Model->radiusM() < RangeM) { ++All; Stand += Layers[0].Cells.Contains(planet::packNodeId(Node)); }
+	}
+	return All ? float(Stand) / All : 1.f;
+}
+
+void APlanetActor::StandingNear(const planet::Vec3d& Dir, float Out[5]) const
+{
+	// Cells of trees within 600 m and 1,500 m, pages of grass within 150 m, and the edge of the land tile there in metres; last the cells of all that grows on the floor of a wood within 50 m
+	// (grass alone said 100 % where one stood on bare earth: a wood has next to none).
+	Out[0] = Out[1] = Out[2] = 1.f;
+	if (!Layers.IsEmpty())
+	{
+		int32 All[2] = {}, Stand[2] = {};
+		for (const planet::NodeId& Node : NodesAround(Dir, Model->radiusM(), Layers[0].CellLevel, 1500.))
+		{
+			const double Away = planet::length(planet::nodeCenterDirection(Node) - Dir) * Model->radiusM();
+			for (int32 K = 0; K < 2; ++K) { if (Away < (K ? 1500. : 600.)) { ++All[K]; Stand[K] += Layers[0].Cells.Contains(planet::packNodeId(Node)); } }
+		}
+		for (int32 K = 0; K < 2; ++K) { Out[K] = All[K] ? float(Stand[K]) / All[K] : 1.f; }
+	}
+	TSet<uint64> Pages;
+	EachFieldPage([&Pages](const uint64 Page) { Pages.Add(Page); });
+	int32 Grass = 0, There = 0;
+	for (const planet::NodeId& Node : NodesAround(Dir, Model->radiusM(), planet::grass::pageLevel, 150.))
+	{
+		if (planet::length(planet::nodeCenterDirection(Node) - Dir) * Model->radiusM() < 150.) { ++Grass; There += Pages.Contains(planet::packNodeId(Node)); }
+	}
+	Out[2] = Grass ? float(There) / Grass : 1.f;
+	const int32 Lies = TerrainDepthAt(Dir);
+	Out[3] = Lies == INDEX_NONE ? 1.e6f : float(planet::nodeEdgeLengthM(planet::nodeContaining(Dir, Lies), Model->radiusM()));
+	int32 Floor = 0, Grown = 0;
+	for (int32 Of = 1; Of < Layers.Num() - 1; ++Of)
+	{
+		if (Stream->Kinds[Of - 1].bGeological) { continue; }
+		for (const planet::NodeId& Node : NodesAround(Dir, Model->radiusM(), Layers[Of].CellLevel, 50.)) { ++Floor; Grown += Layers[Of].Cells.Contains(planet::packNodeId(Node)); }
+	}
+	Out[4] = Floor ? float(Grown) / Floor : 1.f;
 }
 
 void APlanetActor::TraceTerrainCoverage(const planet::Vec3d& Eye, double AltitudeM) const
@@ -8352,7 +9040,7 @@ void APlanetActor::UpdateTerrain(const planet::Vec3d& CameraPlanetM, const doubl
 	const planet::ArrivalView* Arrival = Stream->Arrival.IsSet() ? &Stream->Arrival.GetValue() : nullptr;
 	// On the way down the land is begun where the ship will stand, not where it will be in a moment. (Level flight and driving gain
 	// nothing from looking farther ahead: it takes the hands from what is needed now. planet_lab keepup, descend.)
-	static const bool bForesee = FParse::Param(FCommandLine::Get(), TEXT("ForeseeLanding"));
+	static const bool bForesee = PlanetUnreal::Bundled(TEXT("ForeseeLanding"));
 	if (planet::ArrivalView Next; bForesee && !Arrival && !bVistaFrustumActive && Model->nature() && planet::foreseenLanding(CameraPlanetM, VelocityMps, AltitudeM, Radius,
 		[this](const planet::Vec3d& D) { const double H = Model->heightAt(D); return Stream->bBuildWater ? FMath::Max(0., H) : H; }, Next))
 	{
@@ -8362,9 +9050,20 @@ void APlanetActor::UpdateTerrain(const planet::Vec3d& CameraPlanetM, const doubl
 	}
 	else { Stream->Landing.Reset(); }
 	planet::ArrivalView Advance;
-	if (!Arrival && !bVistaFrustumActive && AltitudeM < Radius)
+	const bool bFlying = Stream->bFlying && !bVistaFrustumActive && !Stream->Arrival.IsSet();
+	if (bFlying && !Arrival)
 	{
-		Advance.positionM = planet::projectTerrainEye(CameraPlanetM, VelocityMps, GroundRadiusM, FinestEdgeM);
+		// Where the ship will be, as high above the ground as now; and everything on the way there.
+		const planet::Vec3d There = planet::normalized(CameraPlanetM + VelocityMps * FlightAimS);
+		const double H = Model->heightAt(There);
+		Advance.groundHeightM = Stream->bBuildWater ? FMath::Max(0., H) : H;
+		Advance.positionM = There * (Radius + Advance.groundHeightM + FMath::Max(5., AltitudeM));
+		Arrival = &Advance;
+		planet::selectLeavesAlong(CameraPlanetM, GroundHeightM, Advance.positionM, Advance.groundHeightM, Lod, Leaves);
+	}
+	else if (!Arrival && !bVistaFrustumActive && AltitudeM < Radius)
+	{
+		Advance.positionM = planet::projectTerrainEye(CameraPlanetM, VelocityMps, GroundRadiusM, planet::nodeEdgeLengthM({0,static_cast<uint8>(FootLevel),0,0},Radius));
 		if (planet::length(Advance.positionM - CameraPlanetM) > .25)
 		{
 			const double H = Model->heightAt(planet::normalized(Advance.positionM));
@@ -8376,7 +9075,7 @@ void APlanetActor::UpdateTerrain(const planet::Vec3d& CameraPlanetM, const doubl
 			Arrival = &Advance;
 		}
 	}
-	planet::selectLeaves(CameraPlanetM, GroundHeightM, Lod, Leaves, Arrival);
+	if (Leaves.empty()) { planet::selectLeaves(CameraPlanetM, GroundHeightM, Lod, Leaves, Arrival); }
 
 	if (bVistaFrustumActive)
 	{
@@ -8447,18 +9146,97 @@ void APlanetActor::UpdateTerrain(const planet::Vec3d& CameraPlanetM, const doubl
 	const int32 HorizonLevel = HorizonM > .10 * Radius ? 2 : (HorizonM > .02 * Radius ? 3 : 5);
 	// On bare arrival everything within 200 m comes first, patch by patch; the horizon and all that is finer than it wait for that.
 	size_t NearCount = 9;
-	if (Model->nature() && AltitudeM < 200.)
+	// (-NearFirst=metres: farther out than that a large tile stays whole until all that is under it is made. From higher up only what lies ahead of the way down matters, and that is soon near.)
+	static const double NearFirstM = []() { float V = 200.f; FParse::Value(FCommandLine::Get(), TEXT("-NearFirst="), V); return FMath::Clamp(double(V), 200., 3000.); }();
+	if (Model->nature() && AltitudeM < NearFirstM)
 	{
 		const planet::Vec3d Below = planet::normalized(CameraPlanetM);
-		while (NearCount < Leaves.size() && planet::length(planet::nodeCenterDirection(Leaves[NearCount]) - Below) * Radius < 200. + .7 * planet::nodeEdgeLengthM(Leaves[NearCount], Radius)) { ++NearCount; }
+		while (NearCount < Leaves.size() && planet::length(planet::nodeCenterDirection(Leaves[NearCount]) - Below) * Radius < NearFirstM + .7 * planet::nodeEdgeLengthM(Leaves[NearCount], Radius)) { ++NearCount; }
 	}
-	auto Plan = planet::planTerrainStream(Displayed, Leaves, bVistaFastUpload ? -1 : HorizonLevel, NearCount, Model->nature() ? 4 : planet::kMaxQuadtreeLevel);
+	// (-FlightCover: low and fast the two hundred metres are new ground at every moment. They were made again and again, and for forty seconds nothing else: a blue sea with trees in the air. Who flies
+	// needs no exact ground under the ship but some ground everywhere, so the view is closed with coarse tiles first, and refined after that. Until seen.)
+	static const bool bFlightCover = PlanetUnreal::Bundled(TEXT("FlightCover"));
+	if (bFlightCover && Model->nature() && !Stream->Arrival.IsSet() && EyeSpeedMps > 30. && AltitudeM > 25.)
+	{
+		for (const double Ahead : {0., 2., 8.}) { if (TerrainDepthAt(CameraPlanetM + VelocityMps * Ahead) == INDEX_NONE) { NearCount = 0; } }
+	}
+	// (-EvenSteps: two levels at a time, what looks coarsest from here or from the landing place first, and what is out of the picture later. Until seen.)
+	static const bool bEven = PlanetUnreal::Bundled(TEXT("EvenSteps"));
+	planet::TileCoarseness Coarseness;
+	planet::TileAhead Column;
+	const bool bFeet = AltitudeM < 200. || Stream->Landing.IsSet() || Stream->Arrival.IsSet();
+	const planet::Vec3d Foot = planet::normalized(Arrival ? Arrival->positionM : CameraPlanetM);
+	if (bEven && Model->nature() && !bVistaFastUpload)
+	{
+		// (-LandingFirst: on the way down the tiles over the landing place come before all others until a wood can stand on them, and each step there makes only what lies toward the place. Whole steps made
+		// sixteen tiles where seven do, and beside the rest of the view the place itself still lay in a tile of 12 km at 3 km up: its trees were made in time and waited for their ground. Until seen.)
+		static const bool bLandingFirst = FParse::Param(FCommandLine::Get(), TEXT("LandingFirst"));
+		if (bLandingFirst && !bFlying && Stream->Landing.IsSet() && !Stream->Arrival.IsSet())
+		{
+			Column = [Radius, Foot](const planet::NodeId& Node)
+			{
+				const double Edge = planet::nodeEdgeLengthM(Node, Radius);
+				return Edge > 800. && planet::length(planet::nodeCenterDirection(Node) - Foot) * Radius - .71 * Edge < 600.;
+			};
+		}
+		Coarseness = [&](const planet::NodeId& Node)
+		{
+			const double Edge = planet::nodeEdgeLengthM(Node, Radius);
+			const planet::Vec3d Middle = planet::nodeCenterDirection(Node) * GroundRadiusM;
+			const double First = Column && Column(Node) ? 1.e4 : 1.;
+			const auto From = [&](const planet::Vec3d& Eye) { return FMath::Max3(1., planet::length(Eye) - GroundRadiusM, planet::length(Middle - Eye) - .71 * Edge); };
+			const double Away = Arrival ? FMath::Min(From(CameraPlanetM), From(Arrival->positionM)) : From(CameraPlanetM);
+			// (The land round the feet, or round the place where the ship will stand, counts eight times: it has to be there first.)
+			const double Off = planet::length(planet::nodeCenterDirection(Node) - Foot) * Radius - .71 * Edge;
+			const double Near = bFeet ? 1. + 7. * FMath::Clamp((500. - Off) / 300., 0., 1.) : 1.;
+			return First * Near * Edge / Away * (SightRank(Node, CameraPlanetM, PlannedLook) > 0 ? .4 : 1.);
+		};
+	}
+	planet::TileSteps Steps;
+	if (bFlying)
+	{
+		// What looks coarsest from anywhere on the way, and four times as much what the ship flies over, in a strip half as wide to each side as she is high.
+		const planet::Vec3d Goal = Arrival ? Arrival->positionM : CameraPlanetM;
+		const auto OffWay = [](const planet::Vec3d& P, const planet::Vec3d& A, const planet::Vec3d& B)
+		{
+			const planet::Vec3d Way = B - A;
+			const double Long2 = planet::dot(Way, Way);
+			return planet::length(P - (A + Way * (Long2 > 1.e-6 ? FMath::Clamp(planet::dot(P - A, Way) / Long2, 0., 1.) : 0.)));
+		};
+		// (On the way down there is time for a few hundred tiles, and level by level over the whole view they were spent before the landing place had its turn: at 1 km up it lay in a tile of 3 km, and its
+		// trees waited for their ground. Counted 32 times it goes first, to a kilometre round, and in the lab the rest of the view comes out better for it as well.)
+		// And a far range before a far meadow: a tile counts by how far its land really lies from what is drawn (planet::landError). Counted by size alone everything beyond eight kilometres stood three
+		// steps too coarse for a whole minute at 200 m/s, and a ridge of crags was a smooth hump (seen on 29 December). In the lab the shape is off by 1.5 to 4 pixels there now, where it was 5 to 13.
+		const bool bLands = Stream->Landing.IsSet();
+		if (LandErrors.Num() > 4 * (ShownChunks.Num() + ReadyChunks.Num()) + 2000)
+		{
+			for (auto It = LandErrors.CreateIterator(); It; ++It) { if (!ShownChunks.Contains(It.Key()) && !ReadyChunks.Contains(It.Key())) { It.RemoveCurrent(); } }
+		}
+		Coarseness = [this, bLands, Radius, GroundRadiusM, AltitudeM, CameraPlanetM, Goal, OffWay, From = planet::normalized(CameraPlanetM) * Radius, To = planet::normalized(Goal) * Radius](const planet::NodeId& Node)
+		{
+			const double Edge = planet::nodeEdgeLengthM(Node, Radius);
+			const planet::Vec3d Middle = planet::nodeCenterDirection(Node);
+			const double Away = FMath::Max3(1., AltitudeM, OffWay(Middle * GroundRadiusM, CameraPlanetM, Goal) - .71 * Edge);
+			const double Off = OffWay(Middle * Radius, From, To) - .71 * Edge;
+			const double Strip = 1. + 3. * FMath::Clamp(1. - (Off - .5 * AltitudeM + 100.) / 300., 0., 1.) * FMath::Clamp((1500. - AltitudeM) / 500., 0., 1.);
+			const double Pull = bLands ? 1. + 31. * FMath::Clamp(1. - (planet::length(Middle * Radius - To) - .71 * Edge - 1000.) / 600., 0., 1.) : 1.;
+			// (A step in between that is not made yet has the shape of the tile that stands there.)
+			const float* Error = LandErrors.Find(planet::packNodeId(Node));
+			for (planet::NodeId Up = Node; !Error && Up.level > 4;) { Up = {Up.face, uint8(Up.level - 1), Up.x >> 1, Up.y >> 1}; Error = LandErrors.Find(planet::packNodeId(Up)); }
+			const double Shape = Error ? FMath::Clamp(.2 + 2400. * *Error, .2, 12.) : 1.;
+			return FMath::Max(Strip, Pull) * Shape * Edge / Away * (Pull < 1.5 && SightRank(Node, CameraPlanetM, PlannedLook) > 0 ? .4 : 1.);
+		};
+		Steps.levels = 1;
+		Steps.most = Leaves.size() * 3 / 2;
+	}
+	auto Plan = planet::planTerrainStream(Displayed, Leaves, bVistaFastUpload ? -1 : HorizonLevel, NearCount, Model->nature() ? 4 : planet::kMaxQuadtreeLevel, NearFirstM > 200. ? NearCount : 9, Coarseness, Column, Steps);
 	NearExchanges = 0;
 	for (size_t Near = 0; NearExchanges < Plan.exchanges.size() && Near < NearCount; ++NearExchanges) { Near += Plan.exchanges[NearExchanges].reveal.size(); }
 	Stream->bFillingHorizon = Plan.coverEnd != 0;
 	PatchExchanges = std::move(Plan.exchanges);
 	WantedChunks.Reset();
 	ChunkLaunchQueue.Reset();
+	TakeBackLand();
 	for (const auto& Leaf : Leaves) { WantedChunks.Add(planet::packNodeId(Leaf)); }
 	// Enqueue only keys with a real exchange. Never strand an uploaded
 	// temporary tile in ReadyChunks after a turn or a change in altitude.
@@ -9088,6 +9866,7 @@ void APlanetActor::RemoveCell(FLayer& Layer, const int32 LayerIndex, const uint6
 		}
 		Layer.Cells.Remove(Key);
 	}
+	if (LayerIndex == 0) { NetTrees.Remove(Key); }
 	int32 Count = 0;
 	if (Layer.CellInstances.RemoveAndCopyValue(Key, Count))
 	{
@@ -9098,12 +9877,34 @@ void APlanetActor::RemoveCell(FLayer& Layer, const int32 LayerIndex, const uint6
 
 void APlanetActor::UpdateLayers(const planet::Vec3d& CameraPlanetM, const double GroundHeightM)
 {
-	if (bHasCamera && !bVistaLayerHintDirty && planet::length(CameraPlanetM - LayerCamera) < 1.0)
+	// (-NearWoods: who turns on the spot is given the woods they look at now, and what a ridge hides or lies behind one's back counts as three or four times as far away, no longer as last of all: a square of
+	// wood 1.4 km off stayed bare paint for twenty seconds after the eye had turned to it, while others behind its back were planted. Seen on 29 December at Valehaven.)
+	static const bool bNearWoods = PlanetUnreal::Bundled(TEXT("NearWoods"));
+	const bool bTurned = bNearWoods && Model->nature() && !Layers.IsEmpty() && !Layers[0].LaunchQueue.IsEmpty() && FVector::DotProduct(StreamLook, LayerLook) < .80 && FPlatformTime::Seconds() - LayerAtS > .5;
+	// (Above the trees at speed the choice of fifty kinds of cells was made anew for every picture, at fourteen milliseconds each.)
+	if (bHasCamera && !bVistaLayerHintDirty && planet::length(CameraPlanetM - LayerCamera) < (FlightWoods() && SeenFromM > 60. ? FMath::Clamp(.15 * EyeSpeedMps, 1., 40.) : 1.0))
 	{
+		if (bTurned) // (only the order of the woods still missing: choosing all fifty kinds of cells anew costs fifty milliseconds)
+		{
+			LayerLook = StreamLook;
+			LayerAtS = FPlatformTime::Seconds();
+			const auto Turn = [&](const planet::NodeId& Node)
+			{
+				const double Away = planet::length(planet::nodeCenterDirection(Node) * (Model->radiusM() + GroundHeightM) - CameraPlanetM);
+				const int32 Rank = Away < 60. + Layers[0].CellEdgeM ? 0 : SightRank(Node, CameraPlanetM, StreamLook);
+				return Away * (Rank == 0 ? 1. : 2. + Rank);
+			};
+			TArray<TPair<double, planet::NodeId>> Order;
+			for (const planet::NodeId& Node : Layers[0].LaunchQueue) { Order.Emplace(Turn(Node), Node); }
+			Order.Sort([](const auto& A, const auto& B) { return A.Key > B.Key; }); // (the nearest is popped from the back)
+			for (int32 K = 0; K < Order.Num(); ++K) { Layers[0].LaunchQueue[K] = Order[K].Value; }
+		}
 		return;
 	}
 	bVistaLayerHintDirty = false;
 	LayerCamera = CameraPlanetM;
+	LayerLook = StreamLook;
+	LayerAtS = FPlatformTime::Seconds();
 
 	const double Radius = Model->radiusM();
 	const double GroundRadiusM = Radius + GroundHeightM;
@@ -9166,13 +9967,51 @@ void APlanetActor::UpdateLayers(const planet::Vec3d& CameraPlanetM, const double
 					}
 					const uint64 Key = planet::packNodeId(Node);
 					Layer.Wanted.Add(Key);
-					if (!Layer.Cells.Contains(Key) && !Layer.Pending.Contains(Key))
+					const bool bAgain = LayerIndex == 0 && DistToCellM < NetTreesM + .6 * Layer.CellEdgeM && NetTrees.Contains(Key);
+					if ((!Layer.Cells.Contains(Key) || bAgain) && !Layer.Pending.Contains(Key))
 					{
 						// (What grows behind a ridge or behind one's back is planted last. The nearest is felt and casts shadows from anywhere.)
 						const int32 Rank = !Model->nature() || DistToCellM < 60. + Layer.CellEdgeM ? 0 : SightRank(Node, CameraPlanetM, StreamLook);
-						Candidates.Add(FLaunchCandidate{Node, DistToCellM + 1.e6 * Rank});
+						double Turn = DistToCellM;
+						if (LayerIndex == 0 && FlightWoods() && EyeSpeedMps > 30.)
+						{
+							// Whatever lies along the way of the next eight seconds comes before what is already falling behind.
+							const planet::Vec3d Ahead = EyeVelocityMps * (1. / EyeSpeedMps);
+							const double Along = FMath::Clamp(planet::dot(OffsetToCell, Ahead), 0., 8. * EyeSpeedMps);
+							Turn = planet::length(OffsetToCell - Ahead * Along) + .5 * Along;
+						}
+						Candidates.Add(FLaunchCandidate{Node, bNearWoods && LayerIndex == 0 ? Turn * (Rank == 0 ? 1. : 2. + Rank) : Turn + 1.e6 * Rank});
 					}
 				}
+			}
+		}
+
+		// The small kinds round the place where the ship will stand, from the moment that is sure: their own reach is shorter than the last seconds of the way down.
+		if (FeetFirst() && TouchDown.IsSet() && LayerIndex > 0 && !bTrunks && bHasMeshes && RangeM > 0. && !(FieldMode && Layer.GrassTier != INDEX_NONE))
+		{
+			const double ReachM = FMath::Min(RangeM, FeetM) + .75 * Layer.CellEdgeM;
+			for (const planet::NodeId& Node : NodesAround(*TouchDown, Radius, Layer.CellLevel, ReachM))
+			{
+				const double AwayM = planet::length(planet::nodeCenterDirection(Node) - *TouchDown) * Radius;
+				const uint64 Key = planet::packNodeId(Node);
+				if (AwayM > ReachM || Layer.Wanted.Contains(Key)) { continue; }
+				Layer.Wanted.Add(Key);
+				if (!Layer.Cells.Contains(Key) && !Layer.Pending.Contains(Key)) { Candidates.Add(FLaunchCandidate{Node, AwayM}); }
+			}
+		}
+
+		// The wood round the landing place, from the moment -ForeseeLanding knows it: from high up its trees came into reach in the last seconds of a dive, and the ship stood on bare paint. (Not seen in the game yet.)
+		static const bool bLandingWoods = PlanetUnreal::Bundled(TEXT("LandingWoods"));
+		if (bLandingWoods && LayerIndex == 0 && Stream->Landing.IsSet() && bHasMeshes && RangeM > 0.)
+		{
+			const planet::Vec3d Place = planet::normalized(Stream->Landing->positionM);
+			for (const planet::NodeId& Node : NodesAround(Place, Radius, Layer.CellLevel, 1500.))
+			{
+				const double AwayM = planet::length(planet::nodeCenterDirection(Node) - Place) * Radius;
+				const uint64 Key = planet::packNodeId(Node);
+				if (AwayM > 1500. || Layer.Wanted.Contains(Key)) { continue; }
+				Layer.Wanted.Add(Key);
+				if (!Layer.Cells.Contains(Key) && !Layer.Pending.Contains(Key)) { Candidates.Add(FLaunchCandidate{Node, AwayM}); }
 			}
 		}
 

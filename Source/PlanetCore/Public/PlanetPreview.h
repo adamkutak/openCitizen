@@ -30,6 +30,9 @@ struct GroundMix {
 // of 60 km that asked for its finest lines at every vertex had to lay a new tile each time, two seconds for one patch.
 PLANET_API GroundMix groundMixAt(const TerrainModel& terrain, const Vec3d& unitDir, const TerrainSample& sample,
                                  double slopeDeg, double fineM = 0.0);
+// Its forest alone, the same number at about half the cost: for the ground whose own pictures say everything else.
+PLANET_API double forestShareAt(const TerrainModel& terrain, const Vec3d& unitDir, const TerrainSample& sample,
+                                double slopeDeg, double fineM = 0.0);
 
 // Detail maps carry rock under the snow and snow coverage (dryness on bare
 // worlds). Leave the stored rock premultiplied, as in GroundMix. Forest

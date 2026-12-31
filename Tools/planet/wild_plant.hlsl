@@ -24,6 +24,11 @@ Rough = lerp(.95,.78,Packed.b);
 float moss = saturate(Moss)*saturate(.75*(1.-smoothstep(20.,170.,High))+.8*smoothstep(.35,.8,level))*smoothstep(.30,.62,Packed.b*.6+.4*own+.25*level);
 color = lerp(color,float3(.055,.075,.018)*lerp(.8,1.3,own),moss);
 Rough = lerp(Rough,.95,moss);
+// (StillVoxels + 16, trees with leaves on them.) The twigs of a crown close by lie behind and under its leaves. Drawn as voxels each stood beside them, a point of the screen
+// wide, and a third of every far crown was tan bark: red to green .85 in the lit leaves at 8 m, 1.03 at 500 m. All but the stem takes the leaves' colour with distance.
+float3 aside = WP-Seat-Rise*High;
+float twig = .85*step(.49,frac(.03125*StillVoxels))*smoothstep(2000.,7000.,Dist)*smoothstep(.022,.055,length(aside)/max(100.*(TallHere > .05 ? TallHere : Height)*Grown,5.));
+color = lerp(color,lerp(float3(.038,.064,.020),float3(.024,.043,.018),saturate(Needles))*lerp(.86,1.12,own),twig);
 #endif
 // Rain darkens what soaks it up and makes leaves shine.
 float wet = saturate(SurfaceWater.x)*lerp(.45,1.,level);
@@ -40,7 +45,7 @@ float3 white = float3(.80,.83,.87);
 #if LEAFY
 #else
 // (The foot of a trunk lies in the snow of the wood's floor and is as white as that: needles show through it.)
-float foot = step(3.5,StillVoxels)*saturate(SurfaceWater.y)*(1.-smoothstep(16.,46.,High+16.*(Packed.b-.5)+9.*own));
+float foot = step(.45,frac(.125*StillVoxels))*saturate(SurfaceWater.y)*(1.-smoothstep(16.,46.,High+16.*(Packed.b-.5)+9.*own));
 snow = max(snow,.90*foot); white = lerp(white,float3(.73,.71,.69),foot);
 #endif
 color = lerp(color,white,snow);
@@ -52,6 +57,16 @@ Normal = normalize(lerp(Normal,float3(0.,0.,1.),.7*snow));
 float far = smoothstep(15000.,90000.,Dist);
 float tallest = max(100.*(TallHere > .05 ? TallHere : Height)*Grown,5.), up = saturate(High/tallest);
 float roof = smoothstep(.12,.90,up);
+Shine = .28;
+#if LEAFY
+// (That one normal for the whole crown must not bring the gloss of a single needle: it shone toward the sun like a polished ball, and whole woods turned white, from 100 m on. So from where a crown is drawn as voxels, and only toward the sun: seen across a wood at 27 degrees of sun, lit crowns were green at 74 degrees from it and white at 35. StillVoxels + 8.)
+// (From above one looks down past the sun: at 25 degrees down the gloss was still there and the angle to the sun already too wide for the first range. So a wider one, from 100 m on, where no approved view of a wood from inside has a crown.)
+float sunward = -dot(normalize(Parameters.CameraVector),ResolvedView.AtmosphereLightDirection[0].xyz);
+float dull = max(smoothstep(3000.,12000.,Dist)*smoothstep(.40,.72,sunward),smoothstep(10000.,20000.,Dist)*smoothstep(.05,.42,sunward))*step(.45,frac(.0625*StillVoxels));
+// (StillVoxels + 32, -EvenCrowns.) Only toward the sun it left a border: a dry spruce wood with the sun at its side was pale grey on one half of the picture and dark green on the other. So from 100 to 200 m on the gloss goes whichever way one looks.
+dull = max(dull,smoothstep(10000.,20000.,Dist)*step(.49,frac(.015625*StillVoxels)));
+Rough = lerp(Rough,.97,dull); Shine = lerp(.28,.03,dull);
+#endif
 color *= FarShade < .79 ? lerp(lerp(.70,1.,roof),lerp(.26,1.12,roof)*lerp(.62,1.38,frac(Rand*3.77)),far)*lerp(1.,FarShade,far) : lerp(1.,FarShade,far);
 #if LEAFY
 Through *= lerp(lerp(.55,1.,roof),.30*roof,far);
@@ -67,7 +82,7 @@ float force = length(blow), gust = saturate(SurfaceWind.w);
 float3 sunk = 0.;
 #if LEAFY
 #else
-sunk = -Rise*(step(3.5,StillVoxels)*saturate(SurfaceWater.y)*15.*(1.-smoothstep(12.,55.,High))*smoothstep(28.,75.,length(WP-Seat-Rise*High)));
+sunk = -Rise*(step(.45,frac(.125*StillVoxels))*saturate(SurfaceWater.y)*15.*(1.-smoothstep(12.,55.,High))*smoothstep(28.,75.,length(WP-Seat-Rise*High)));
 #endif
 if (force < .05) { return sunk; }
 float3 along = blow/force;

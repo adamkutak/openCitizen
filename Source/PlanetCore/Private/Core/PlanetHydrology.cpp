@@ -962,6 +962,41 @@ Vec3d Hydrology::bendForRivers(const Vec3d& unitDir) const {
     return normalized(unitDir * r + offset);
 }
 
+double Hydrology::bankWithinM(const Vec3d& unitDir, double withinM, double* lakeLevelM, double groundM) const {
+    double best = withinM;
+    if (!LakeFirst.empty()) { // (lakes are laid by the cells they fill: their shores lie half a cell from the outermost of them)
+        const size_t home = static_cast<size_t>(cellIndex(unitDir));
+        double nearest = 1.0e9;
+        for (uint32_t k = LakeFirst[home]; k < LakeFirst[home + 1]; ++k) { const Vec3d d = unitDir - LakeAnchors[CellLakes[k]].centre; const double cells = length(d) * Params.radiusM / CellSizeM; nearest = std::min(nearest, dot(d, d)); if (lakeLevelM) { *lakeLevelM = std::max(*lakeLevelM, LakeAnchors[CellLakes[k]].levelM - 1500.0 * smoothstep(1.54, 1.86, cells)); } } // (no lake wets anything beyond 1.54 cells, and the lists end at 1.87: its level sinks away in between, so that nothing measured from it can jump)
+        double off = clampd((std::sqrt(nearest) * Params.radiusM / CellSizeM - 0.70) / 0.80, 0.0, 1.0);
+        if (off < 1.0 && lakeLevelM && groundM > *lakeLevelM + 3.0 && *lakeLevelM > -1.0e3) {
+            const double free = smoothstep(-0.02, 0.24, gradientNoise3(unitDir * (Params.radiusM / 2600.0), 9107u) + 0.35 * gradientNoise3(unitDir * (Params.radiusM / 900.0), 9108u));
+            const double over = groundM - *lakeLevelM; // (slowly at first: the hills reach their height within the first tenth, and rose from the shore as a wall of ten metres)
+            off = std::max(off, free * (0.09 * smoothstep(3.0, 9.0, over) + 0.91 * smoothstep(8.5, 14.0, over)));
+        }
+        best = std::min(best, withinM * off);
+    }
+    if (Segments.empty()) { return best; }
+    const Vec3d bent = bendForRivers(unitDir), p = bent * Params.radiusM;
+    const int cell = cellIndex(bent);
+    int seen[9], count = 0;
+    for (int j = -1; j <= 1; ++j) { for (int i = -1; i <= 1; ++i) {
+        const int at = neighbor(cell, i, j);
+        if (at < 0 || std::find(seen, seen + count, at) != seen + count) { continue; }
+        seen[count++] = at;
+        for (uint32_t k = CellFirst[static_cast<size_t>(at)]; k < CellFirst[static_cast<size_t>(at) + 1]; ++k) {
+            const Segment& segment = Segments[CellSegments[k]];
+            // (Most lie farther than could matter.)
+            const double far = length((segment.a + segment.b) * 0.5 - p) - 0.5 * length(segment.b - segment.a) - 400.0;
+            if (far > best) { continue; }
+            double t = 0.0;
+            const double distance = distanceToCourseM(p, segment, t);
+            best = std::min(best, distance - lerpd(static_cast<double>(segment.halfWidthA), static_cast<double>(segment.halfWidthB), t));
+        }
+    } }
+    return std::max(0.0, best);
+}
+
 RiverSample Hydrology::riverAt(const Vec3d& unitDir, Vec3d* driftMps, Vec3d* surfaceNormal) const {
     if (Params.naturalCellM > 0.) { return riverAtBent(unitDir, bendForRivers(unitDir), driftMps, surfaceNormal); }
     // Skip the bending for the great majority of points, which have no river in their cell at all.
@@ -1059,6 +1094,7 @@ RiverSample Hydrology::riverAtBent(const Vec3d& unitDir, const Vec3d& bent, Vec3
         none.floorM = floor;
         none.bankM = bank;
         none.layM = lay;
+        none.room = result.clear;
         return none;
     }
     result.depthM = 0.5 + 0.22 * std::pow(2.0 * result.halfWidthM, 0.75);

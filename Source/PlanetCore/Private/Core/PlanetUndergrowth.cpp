@@ -47,7 +47,7 @@ void scatterLowPlants(const TerrainModel& terrain, const NodeId& node, LowPlant 
     for (size_t i = 0; i < all.size(); ++i) {
         const ScatterInstance& one = all[i];
         const Vec3d dir = normalized(one.position);
-        if (terrain.wildAt(dir) < 1.0) { continue; }
+        if (terrain.lifeAt(dir) < 1.0) { continue; }
         const TerrainSample& s = grounds[i].sample;
         const double slope = grounds[i].slopeDeg;
         // Cushions of some metres with paths between them, and drifts that leave whole clearings.
@@ -57,7 +57,7 @@ void scatterLowPlants(const TerrainModel& terrain, const NodeId& node, LowPlant 
         if (living) {
             const Climate air = terrain.climateAt(dir, s.heightM);
             if (plant == LowPlant::Greasewood && air.moisture >= 0.50) { continue; } // (wildFlora has none there)
-            const Flora f = wildFlora(terrain, dir, s, slope, air, terrain.natureAt(dir, 0.0).flow, 0.0);
+            const Flora f = wildFlora(terrain, dir, s, slope, air, terrain.flowAt(dir, s), 0.0);
             const double shade = scatterDensityAt(terrain, forest, dir, s, slope);
             const double damp = smoothstep(0.46, 0.66, air.moisture + 0.2 * static_cast<double>(s.flowMask));
             switch (plant) {

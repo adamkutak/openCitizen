@@ -108,7 +108,11 @@ double volcanoesAt(const NatureParams& n, const Vec3d& dir, double region, doubl
             const double here = x - 0.36 * (region - 0.62), falls = std::hypot(ask(east) - here, ask(north) - here) / 6.0;
             front = std::max(front, falls * full * lerpd(1.7, 4.6, smoothstep(-0.30, 0.40, gradientNoise3(dir * (r / 130.0), n.seed + 27115u))));
         }
-        const double t = clampd(x / (front + 0.10 * (1.0 - near)), 0.0, 1.0), sheet = t * (2.0 - t);
+        const double t = clampd(x / (front + 0.10 * (1.0 - near)), 0.0, 1.0); double sheet = t * (2.0 - t);
+        if (n.farShares > 0.0) { // (what the noise lost to the texel still parts the sheet into tongues and gaps)
+            double lost = 0.0, much = 1.0, all = 0.0, size = wide; for (int k = 0; k < 5; ++k, size *= 0.5, much *= 0.5) { lost += much * much * (1.0 - terrainOctaveWeight(size, minWavelengthM)); all += much; }
+            if (const double loose = 0.36 * std::sqrt(lost) / all * 1.1; loose > 0.02) { sheet = lerpd(sheet, smoothstep(-1.6 * loose, 1.6 * loose + 0.02, x), n.farShares * smoothstep(0.02, 0.08, loose)); }
+        }
         what.aside = std::max(what.aside, smoothstep(-0.12, 0.004, x));
         if (sheet <= 0.0) { continue; }
         raise += sheet * thick * (0.75 + 1.3 * std::min(0.4, x)); // (thickest behind its front)
@@ -116,8 +120,10 @@ double volcanoesAt(const NatureParams& n, const Vec3d& dir, double region, doubl
         what.fresh = lerpd(what.fresh, o == 2 ? 1.0 : 0.35 * o, sheet);
     }
     // Whole fields are young or old: the old ones are worn smooth and half buried in soil and dust.
-    what.fresh *= smoothstep(-0.07, 0.09, gradientNoise3(dir * (r / (0.55 * n.regionM)), n.seed + 27170u) + 0.3 * gradientNoise3(dir * (r / (0.13 * n.regionM)), n.seed + 27171u)
-                                              + 0.25 * fbmOnSphere(bent, r, 0.05 * n.regionM, 4, n.seed + 27172u, minWavelengthM));
+    const double age = gradientNoise3(dir * (r / (0.55 * n.regionM)), n.seed + 27170u) + 0.3 * gradientNoise3(dir * (r / (0.13 * n.regionM)), n.seed + 27171u)
+                                              + 0.25 * fbmOnSphere(bent, r, 0.05 * n.regionM, 4, n.seed + 27172u, minWavelengthM);
+    if (n.lavaTone > 0.0 && what.lava > 0.0) { what.hue = what.fresh * smoothstep(-0.34, 0.36, age + 0.40 * gradientNoise3(bent * (r / (0.21 * n.regionM)), n.seed + 27174u) + 0.45 * fbmOnSphere(bent, r, 0.09 * n.regionM, 4, n.seed + 27176u, minWavelengthM)); }
+    what.fresh *= smoothstep(-0.07, 0.09, age);
     if (what.lava > 0.0) {
         const double humps = terrainOctaveWeight(50.0, minWavelengthM), crust = terrainOctaveWeight(9.0, minWavelengthM), blocks = terrainOctaveWeight(3.2, minWavelengthM);
         double skin = 0.0;
@@ -168,7 +174,7 @@ double volcanoesAt(const NatureParams& n, const Vec3d& dir, double region, doubl
             what.cone = std::max(what.cone, on);
             what.cinders = std::max(what.cinders, on);
             what.aside = std::max(what.aside, seen * (1.0 - smoothstep(0.98, 1.33, x)));
-            what.fresh = std::max(what.fresh, on * lotOf(lots, 35));
+            what.fresh = std::max(what.fresh, on * lotOf(lots, 35)); what.hue = std::max(what.hue, on * lotOf(lots, 35));
         });
     }
     what.lava *= smoothstep(0.0, 0.3, region);
@@ -519,10 +525,15 @@ double hillsAt(const NatureParams& n, const Vec3d& dir, const NatureSample& m, d
     const double r = n.radiusM;
     const uint32_t seed = n.seed + 28900u;
     const auto noise = [&](const Vec3d& at, double wide, uint32_t salt) { return gradientNoise3(at * (r / wide), seed + salt); };
-    const double where = noise(dir, 62000.0, 0) + 0.45 * noise(dir, 19000.0, 1), need = 0.30 - 0.62 * n.hills, region = smoothstep(need - 0.10, need + 0.22, where);
+    const double where = noise(dir, 62000.0, 0) + 0.45 * noise(dir, 19000.0, 1), need = 0.30 - 0.62 * n.hills - 0.24 * n.downs, region = smoothstep(need - 0.10, need + 0.22, where);
     if (region <= 0.0) { return 0.0; }
-    const double tall = lerpd(30.0, 155.0, smoothstep(-0.35, 0.50, noise(dir, 13000.0, 2) + 0.4 * noise(dir, 5200.0, 3))), leaning = smoothstep(-0.05, 0.10, noise(dir, 41000.0, 4) + 0.35 * (m.hard - 0.3));
+    const double tall = lerpd(30.0 + 30.0 * n.downs, 155.0 + 80.0 * n.downs, smoothstep(-0.35, 0.50, noise(dir, 13000.0, 2) + 0.4 * noise(dir, 5200.0, 3))), leaning = smoothstep(-0.05, 0.10, noise(dir, 41000.0, 4) + 0.35 * (m.hard - 0.3));
     double raise = 0.0;
+    if (n.downs > 0.0) { // (what the hills stand on: long backs with broad valleys between, which the brooks then follow)
+        const Vec3d q = bentDirection(dir, r, 5200.0, 850.0, seed + 31u);
+        const double x = noise(q, 5400.0, 32) + 0.34 * noise(q, 2500.0, 33), on = clampd((x + 0.30) / 0.95, 0.0, 1.0);
+        raise += n.downs * lerpd(70.0, 170.0, smoothstep(-0.3, 0.4, noise(dir, 24000.0, 34))) * on * on * (3.0 - 2.0 * on);
+    }
     if (leaning < 1.0) {
         const Vec3d q = bentDirection(dir, r, 2100.0, 320.0, seed + 5u);
         double x = noise(q, 2200.0, 8) + 0.50 * noise(q, 1000.0, 9);
@@ -911,6 +922,7 @@ Landform TerrainModel::landformAt(const Vec3d& dir, double minWavelengthM) const
         if (!last) { last.reset(new Last); }
         if (last->land == Nature->serial && last->wave == minWavelengthM && last->dir.x == dir.x && last->dir.y == dir.y && last->dir.z == dir.z) { return last->what; }
         const NatureSample m = natureAt(dir, minWavelengthM);
+        if (Nature->p.lifeToTowns > 0.0 && wildAt(dir) < 0.5) { last->land = Nature->serial; last->dir = dir; last->wave = minWavelengthM; last->what = what; return what; }
         landformsAt(dir, m, minWavelengthM, what);
         if (Nature->p.plains > 0.0) { plainsMarks(*Nature->map, Nature->p, dir, m, minWavelengthM, what); }
         if (const double region = canyonRegion(dir, m); region > 0.0) { chasmAt(Nature->p, dir, region, minWavelengthM, what); }

@@ -19,6 +19,7 @@
 #include "PlanetHydrology.h"
 #include "PlanetDunes.h"
 #include "PlanetNature.h"
+#include "PlanetRim.h"
 #include "PlanetYards.h"
 #include "PlanetStamps.h"
 #include <functional>
@@ -116,6 +117,7 @@ struct TerrainParams {
     double riverCellM = 2000.0; // size of the cells the drainage is worked out on
     // Only round the settlements of a world that has grown (TerrainModel::carried): the baked country brings its own.
     bool riversOnlyWhereBuilt = false;
+    double finestTileM = 19.0;        // about how wide the finest tile of the ground is, 32 squares across: what is drawn at one's feet and what stands on it
 
     // Climate. The rotation axis is +Z.
     double equatorTempC = 30.0;
@@ -254,6 +256,7 @@ enum class ESiteGradeMode : uint8_t {
 // What single landforms make a place of (PlanetLandforms.inl), each 0..1.
 struct Landform {
     double lava = 0.0, fresh = 0.0; // a lava sheet, and how young it (or the cone) is
+    double hue = 0.0;               // how young its colour is, the border between ages drawn wide (NatureParams::lavaTone)
     double pocket = 0.5;            // on a lava sheet: 0 on the backs of its humps and slabs .. 1 in the cracks and hollows between them, where dust and water gather
     double cone = 0.0;
     double crater = 0.0;            // ground thrown out by a young crater
@@ -308,8 +311,25 @@ public:
     // What the trees that are really planted hide of the ground, stand by stand (PlanetSurface.h). Set by whoever knows their meshes, before others
     // start asking; without it every tree counts as a full-grown one.
     std::shared_ptr<const StandCover> standCover;
+    bool paintedAges = false; // the ground's vertices carry the age of the wood on them, for the crowns painted there (-ClosedWoods)
     // How far a point belongs to that country: 0 near sites and without a map .. 1.
     double wildAt(const Vec3d& unitDir) const;
+    // The same for what grows there and how the ground is painted: with NatureParams::lifeToTowns it goes on over the older land. The shape of the land asks wildAt.
+    double lifeAt(const Vec3d& unitDir) const;
+    // Hills on the older land round settlements (NatureParams::nearHills): exactly 0 at everything built and at the water.
+    double nearHillsAt(const Vec3d& unitDir, const TerrainSample& older) const;
+    // Gullies, crags, joints and hummocks on that older land (NatureParams::nearRelief), laid on `ground` with its marks: exactly 0 at everything built and at the water.
+    void nearReliefAt(const Vec3d& unitDir, double minWavelengthM, bool evenGullies, TerrainSample& ground) const;
+    Vec3d nearRiseAt(const Vec3d& unitDir) const; // which way the older land rises, over some two hundred metres, and how steeply
+    double hillWoodAt(const Vec3d& unitDir, double& ragged) const; // the share of wood that the carved hills ask for; ragged: 1 where copses have torn edges, 0 on built land and without the hills
+    double carvedAt(const Vec3d& unitDir) const; // metres the carved hills add here, before they give way to water and to what is built
+    void hillGround(const Vec3d& unitDir, float& heightM, float& waterM, float& homeM, float& bankM, float& room) const; // for Tools/terrain/carve_start_hills.cpp
+    double nearHillsRoom(const Vec3d& unitDir) const; // 0 by the sea and up a mountain, seen broadly
+    double flowAt(const Vec3d& unitDir, const TerrainSample& sample) const; // water that gathers there, by the land that really lies there
+    // Round its own ground a settlement keeps the wood away: 0 within a strip of 25 to 60 metres, by its size, 1 from twice that on.
+    double woodsClearOfTownAt(const Vec3d& unitDir) const;
+    // Chance of a single tree or a hedge in the open fields round an outpost (NatureParams::townFields); 0 anywhere else.
+    double fieldTreesAt(const Vec3d& unitDir) const;
     NatureMap::Crest crestAt(const Vec3d& unitDir) const; // the edge of the ridge at a place (measuring only)
     NatureSample natureAt(const Vec3d& unitDir, double minWavelengthM = 0.0) const;
     const NatureMap* natureMap() const; // null without a baked country
@@ -324,6 +344,10 @@ public:
 
     TerrainSample sampleAt(const Vec3d& unitDir, double minWavelengthM = 0.0) const;
     double heightAt(const Vec3d& unitDir, double minWavelengthM = 0.0) const;
+    // The same for a mesh and its picture. (With NatureParams::wholeBluffs a coarse one keeps high ground that sampleAt leaves out at long waves. Rivers, plants and camps were laid by what
+    // sampleAt says there, so that must not change.)
+    TerrainSample sampleDrawn(const Vec3d& unitDir, double minWavelengthM) const;
+    double heightDrawn(const Vec3d& unitDir, double minWavelengthM) const { return sampleDrawn(unitDir, minWavelengthM).heightM; }
 
     // How much of a planned river is really there: 1 on open land, falling to 0 inside
     // mountain belts, where rivers are not cut (they rise in the foothills).
@@ -389,6 +413,7 @@ public:
         std::vector<float> heightsM;   // gridW * gridH site-local terrain heights (m)
         std::vector<uint8_t> weights;  // optional gridW * gridH blend weights [0..255]; empty => radial falloff
         std::shared_ptr<const YardGrading> yards;
+        std::shared_ptr<const RimStrip> rim; // the land along its outermost floors
     };
 
     struct Site {
@@ -453,17 +478,18 @@ private:
 
     struct Wild;
     std::shared_ptr<const Wild> Nature;
-    Land wildLandAt(const Vec3d& unitDir, double minWavelengthM, NatureSample& map, Vec3d& bent) const;
-    TerrainSample sampleWild(const Vec3d& unitDir, double minWavelengthM) const;
+    Land wildLandAt(const Vec3d& unitDir, double minWavelengthM, NatureSample& map, Vec3d& bent, bool evenGullies = false, bool evenCrests = false) const;
+    TerrainSample sampleWild(const Vec3d& unitDir, double minWavelengthM, bool evenGullies = false, bool evenCrests = false) const;
     // Low ground at the open sea, given a beach; `slope` is the broad ground's rise over run there, `quiet` what is left of the fine relief.
     double shoreForm(const Vec3d& unitDir, double heightM, double slope, double open, double minWavelengthM, double& quiet) const;
     double canyonRegion(const Vec3d& dir, const NatureSample& m) const;
     double landformsAt(const Vec3d& unitDir, const NatureSample& map, double minWavelengthM, Landform& what) const;
     // groundM: the same point in metres, as the land it stands on reads its noise.
     void gradeSites(const Vec3d& unitDir, const Vec3d& groundM, double& heightM, double& siteKeep, bool& inPit) const;
-    TerrainSample sampleBuilt(const Vec3d& unitDir, double minWavelengthM) const;
+    TerrainSample sampleWhole(const Vec3d& unitDir, double minWavelengthM, bool drawn) const;
+    TerrainSample sampleBuilt(const Vec3d& unitDir, double minWavelengthM, bool drawn = false) const;
     // The land of this globe before any country was baked, with the sites of `graded` levelled into it at `gradeDir`.
-    TerrainSample sampleOlder(const Vec3d& unitDir, double minWavelengthM, const TerrainModel& graded, const Vec3d& gradeDir) const;
+    TerrainSample sampleOlder(const Vec3d& unitDir, double minWavelengthM, const TerrainModel& graded, const Vec3d& gradeDir, bool drawn = false) const;
     static TerrainSample passOver(const TerrainSample& from, TerrainSample to, double share, bool sea);
 
     struct Charts;
@@ -474,7 +500,7 @@ private:
     double chartNoise(const Vec3d& unitDir, const Vec3d& then, double share, double wavelengthM, uint32_t seed) const;
 
     // The land before rivers and fine detail.
-    Land landAt(const Vec3d& unitDir, double minWavelengthM) const;
+    Land landAt(const Vec3d& unitDir, double minWavelengthM, bool wholeBluffs = false) const;
     // Metres that gullies take off a mountain flank here (never negative).
     double gulliesAt(const Vec3d& unitDir, double relief, double mountain, double minWavelengthM) const;
 

@@ -57,6 +57,11 @@ struct ChunkMesh {
     std::vector<float> heights;      // terrain height above sea level, metres
     std::vector<float> waters;       // level of the sea, lake or river here, or kNoWaterM (see TerrainSample)
     std::vector<SurfaceMasks> masks; // includes copies along apron and skirt edges
+    // A border finer than its land (NatureParams::wholeBorders). Its further points come after the grid's and before the skirts'; land is then what is drawn in place of indices, whose
+    // first part stays the plain grid (the water lies on that). places: for every vertex past the grid its column and row in cells, and which side it hangs from (-1: it lies on the border).
+    std::vector<uint32_t> land;
+    struct Place { float column, row; int side; };
+    std::vector<Place> places;
     std::vector<uint32_t> indices;   // triangles, counter-clockwise seen from outside
     std::vector<float> steep;        // per surface vertex: 0 ordinary ground .. 1 beside a face near the steepest a grid can carry; empty where there is none
     std::vector<Vec3f> broad;        // per surface vertex: the normal of the ground over some metres; in the open country only
@@ -99,6 +104,11 @@ struct ChunkDetail {
 // points lie apart. Asked too finely, a patch of 60 km cost four seconds of a core (patches_cost_alike_near_and_far).
 inline double askedFineM(const ChunkMesh& drawn) { return drawn.cellSizeM > 4.0 ? drawn.cellSizeM : 0.0; }
 
+// How far the land lies from a patch's mesh at the next finer step, against the patch's width: the error that drawing it this coarsely shows (chunked LOD's geometric error, Ulrich). Nearly
+// nought on a plain, a hundredth in high mountains. By it a far range is worth more work than a far meadow, though both are the same number of steps too coarse. Asked at nine places: the mesh
+// itself does not know what it leaves out, and by its own bends a tile of six kilometres counted a tenth of what it should.
+PLANET_API double landError(const TerrainModel& terrain, const NodeId& node);
+
 // facingAndSnowOnly: for a ground that takes its rock from buildChunkCountry; the share of rock is left at nought.
 // drawn: the mesh this picture will lie on. In the open country its steep faces then take their facing, rock and snow from the
 // mesh: seen from above a cliff is a line one texel wide, and stretched down the drawn face it would show as stripes.
@@ -138,5 +148,11 @@ PLANET_API DrawnGround nearlyDrawnGroundAt(const TerrainModel& terrain, const Ve
 // Finest wavelength a chunk of this node can represent; passed to TerrainModel as
 // minWavelengthM so every consumer samples the same level of detail for the node.
 PLANET_API double chunkMinWavelengthM(const NodeId& node, double radiusM, int resolution);
+// The height at which a tile built with these numbers shows the land in this direction (within a metre or two on steep ground, where the mesh is evened out besides).
+PLANET_API double drawnLandM(const TerrainModel& terrain, const NodeId& tile, const ChunkMeshParams& plan, const Vec3d& unitDir);
+// Does no settlement's own ground reach this tile?
+PLANET_API bool clearOfTowns(const TerrainModel& terrain, const NodeId& node);
+// The fineness a far tile's land is really asked at: with NatureParams::midGrid half the above on the older land round settlements.
+PLANET_API double shownWavelengthM(const TerrainModel& terrain, const NodeId& node, int resolution);
 
 } // namespace planet

@@ -2,6 +2,8 @@
 
 #include "PlanetCubeSphere.h"
 #include "PlanetGrassOffsets.h"
+#include "PlanetPreview.h"
+#include "PlanetTerrain.h"
 #include "PlanetWoodland.h"
 #include <algorithm>
 #include <cmath>
@@ -350,6 +352,31 @@ bool buildPage(const TerrainModel& terrain, NodeId page, const PageSource& sourc
 std::span<const PageRoot> rootRecipe(int type, int level) {
     if (type<0 || type>=3 || level<1 || level>8) return {};
     return {recipes[type].data()+starts[level-1], size_t(roots[level])};
+}
+
+void layGround(const TerrainModel& terrain, PagePatch& patch) {
+    if (!patch.later || patch.later->laid.load(std::memory_order_acquire)) return;
+    PageGround& raw = *patch.later;
+    std::call_once(raw.once, [&] {
+        const size_t many = patch.vertices.size();
+        if (raw.masks.size() != many || raw.heights.size() != many || raw.waters.size() != many || raw.slopes.size() != many) return;
+        for (size_t v = 0; v < many; ++v) {
+            PageVertex& to = patch.vertices[v];
+            const Vec3d dir = normalized(patch.origin + toDouble(to.offset));
+            TerrainSample at;
+            at.heightM = double(raw.heights[v]);
+            at.waterHeightM = double(raw.waters[v]);
+            raw.masks[v].applyToGround(at);
+            const MeadowSite site = meadowSiteAt(terrain, raw.biomes.get(), dir, at, raw.slopes[v], raw.fineM);
+            to.density = float(site.density);
+            to.pasture = float(site.pasture);
+            to.fresh = float(site.fresh);
+            to.flow = float(at.flowMask);
+            to.forest = float(forestShareAt(terrain, dir, at, raw.slopes[v], raw.fineM));
+        }
+        raw.masks = {}; raw.heights = {}; raw.waters = {}; raw.slopes = {};
+        raw.laid.store(true, std::memory_order_release);
+    });
 }
 
 } // namespace planet::grass

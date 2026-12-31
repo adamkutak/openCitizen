@@ -1624,7 +1624,7 @@ double archipelagoIsletsAt(const TerrainParams& p, const Vec3d& unitDir, double 
 
 } // namespace
 
-TerrainModel::Land TerrainModel::landAt(const Vec3d& unitDir, double minWavelengthM) const {
+TerrainModel::Land TerrainModel::landAt(const Vec3d& unitDir, double minWavelengthM, bool wholeBluffs) const {
     const TerrainParams& p = Params;
     const double r = p.radiusM;
 
@@ -1764,7 +1764,7 @@ TerrainModel::Land TerrainModel::landAt(const Vec3d& unitDir, double minWaveleng
         // Exposed coastal headlands rise cleanly out of the surf (72..116 m sea bluffs sculpted by
         // real Big Sur / Acadia Lidar stamps), while sheltered bays ease into broad sandy coves.
         if (smoothCoastCliff > 0.20 && land.heightM > 0.0 && hasOcean) {
-            const double cliffWeight = terrainOctaveWeight(210.0, minWavelengthM);
+            const double cliffWeight = wholeBluffs ? 1.0 : terrainOctaveWeight(210.0, minWavelengthM); // (it lifts all the land behind the cliff, not the cliff alone)
             const double bluffScale = clampd(r / 300000.0, 0.48, 1.0);
             const double cliffScaleM = 0.95 + 0.95 * (0.5 + 0.5 * gradientNoise3(unitDir * (r / 320.0), p.seed + 7915u));
             const double x = land.heightM / cliffScaleM;
@@ -1939,7 +1939,7 @@ TerrainModel::Land TerrainModel::landAt(const Vec3d& unitDir, double minWaveleng
     // ribs, vertical sea-clefts, and stepped wave-cut ledges (C-infinity shoulder at the waterline).
     const double cliffMask = onArchipelagoIslet ? 0.0 : coastalCliffMask(p, unitDir, combinedMountain, minWavelengthM);
     if (cliffMask > 0.20 && h > 0.0 && p.living) {
-        const double cliffWeight = terrainOctaveWeight(210.0, minWavelengthM);
+        const double cliffWeight = wholeBluffs ? 1.0 : terrainOctaveWeight(210.0, minWavelengthM); // (it lifts all the land behind the cliff, not the cliff alone)
         const double bluffScale = clampd(r / 300000.0, 0.48, 1.0);
         const double cliffScaleM = 0.95 + 0.95 * (0.5 + 0.5 * gradientNoise3(unitDir * (r / 320.0), p.seed + 7915u));
         const double x = h / cliffScaleM;
@@ -2215,6 +2215,7 @@ void TerrainModel::gradeSites(const Vec3d& unitDir, const Vec3d& groundM, double
                         siteKeep = std::min(siteKeep,1.-bed.share);
                     }
                 }
+                if (tf.rim) { height = tf.rim->raise(e, n, site.heightM + curvM, height); }
                 if (!site.padPatches.empty()) {
                     applyPadPatches(site.padPatches);
                 }
@@ -2251,10 +2252,10 @@ void TerrainModel::gradeSites(const Vec3d& unitDir, const Vec3d& groundM, double
 
 #include "PlanetWildland.inl"
 
-TerrainSample TerrainModel::sampleOlder(const Vec3d& unitDir, double minWavelengthM, const TerrainModel& graded, const Vec3d& gradeDir) const {
+TerrainSample TerrainModel::sampleOlder(const Vec3d& unitDir, double minWavelengthM, const TerrainModel& graded, const Vec3d& gradeDir, bool drawn) const {
     const TerrainParams& p = Params;
     const double r = p.radiusM;
-    const Land land = landAt(unitDir, minWavelengthM);
+    const Land land = landAt(unitDir, minWavelengthM, drawn);
 
     TerrainSample s;
     s.landness = land.landness;
