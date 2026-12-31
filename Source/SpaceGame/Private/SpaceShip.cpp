@@ -4924,11 +4924,12 @@ void ASpaceShip::RefreshCockpitMfdTelemetry()
 	{
 		return;
 	}
-	const FSpaceMfdTelemetry LiveTel = MakeLiveShipMfdTelemetry(*this);
+	FSpaceMfdTelemetry LiveTel = MakeLiveShipMfdTelemetry(*this);
 	for (USpaceDiegeticScreenComponent* MfdComp : CockpitMfds)
 	{
 		if (IsValid(MfdComp))
 		{
+			LiveTel.bStandby = IsDisplayAsleep(CockpitMfds.Find(MfdComp));
 			MfdComp->UpdateMfdTelemetry(LiveTel);
 		}
 	}
@@ -5204,6 +5205,17 @@ void ASpaceShip::TickCockpitMfds(const float DeltaSeconds, const FVector& Viewer
 	{
 		return;
 	}
+	// On the ground these too are off with nobody in the seat, as the drawn dash is (TickDisplays; -PriorDisplays: always lit).
+	// They come up when the pilot has sat down, or in a cold ship when the engines are started, and then stay up until the seat is left.
+	static const bool bWakes = !FParse::Param(FCommandLine::Get(), TEXT("PriorDisplays"));
+	bool bTurned = false;
+	if (bWakes)
+	{
+		const bool bWasAsleep[2] = {IsDisplayAsleep(0), IsDisplayAsleep(1)};
+		if (!Pilot) { DisplaysAwakeSec = bLanded ? 0.0 : 9.0; }
+		else if (DisplaysAwakeSec > 0.0 || (!IsSeatTransitioning() && bPowerPlantOnline && bEnginesOnline)) { DisplaysAwakeSec += FMath::Max(DeltaSeconds, 0.f); }
+		bTurned = bWasAsleep[0] != IsDisplayAsleep(0) || bWasAsleep[1] != IsDisplayAsleep(1);
+	}
 	if (IsHidden())
 	{
 		for (USpaceDiegeticScreenComponent* MfdComp : CockpitMfds)
@@ -5239,7 +5251,7 @@ void ASpaceShip::TickCockpitMfds(const float DeltaSeconds, const FVector& Viewer
 	}
 
 	CockpitMfdSyncAccumSec += FMath::Max(static_cast<double>(DeltaSeconds), 0.0);
-	const bool bSyncTelemetry = bAnyNear && (CockpitMfdSyncAccumSec >= 0.25 || DeltaSeconds <= 0.0f);
+	const bool bSyncTelemetry = bAnyNear && (bTurned || CockpitMfdSyncAccumSec >= 0.25 || DeltaSeconds <= 0.0f);
 	if (CockpitMfdSyncAccumSec >= 0.25)
 	{
 		CockpitMfdSyncAccumSec = 0.0;
@@ -5256,6 +5268,7 @@ void ASpaceShip::TickCockpitMfds(const float DeltaSeconds, const FVector& Viewer
 		{
 			if (LiveTel.IsSet())
 			{
+				LiveTel->bStandby = IsDisplayAsleep(CockpitMfds.Find(MfdComp));
 				MfdComp->UpdateMfdTelemetry(LiveTel.GetValue());
 			}
 			MfdComp->TickScreen(static_cast<double>(DeltaSeconds), ViewerWorldCm);
