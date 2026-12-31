@@ -12,7 +12,7 @@ and redistributed.
 
 | Scope | Paths | License |
 | --- | --- | --- |
-| C++ game, planet core, shaders & tests | `Source/`, `Tests/`, `Config/`, `Makefile` | **MIT License** (`LICENSE`) |
+| C++ game, planet core, shaders & tests | `Source/`, `Tests/`, `Config/`, `Makefile` | **MIT License** (`LICENSE`); not the two tables of recorded motion named in section "Falling, Getting Up and Hauling the Wounded", which stay under the terms given there |
 | Python, Blender & Unreal pipeline tooling | `Tools/` | **MIT License** (`LICENSE`) |
 | Design & architecture documentation | `Docs/`, `README.md`, `WORLD_DESIGN.md`, `FLEET_DESIGN.md`, `ROADMAP.md` | **MIT License** (`LICENSE`) |
 | Original authored models, world JSONs, procedural cities, ships & dialogue scripts | `Content/Places/`, `Content/Data/`, `Content/Ships/`, `Content/Art/` (project-authored) | **CC BY 4.0** |
