@@ -573,6 +573,16 @@ void ASpaceCharacter::BuildBody()
 	{
 		UStaticMeshComponent* Piece = NewObject<UStaticMeshComponent>(this);
 		Piece->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, Items[static_cast<int32>(Which)].Mesh));
+		// (The smoothing over several frames kept the tint of the sight's window: a pale square stood in the grass wherever it had just been. So the pane is
+		// drawn once the picture is smoothed. Without that material the pane stays the one it was.)
+		static const bool bPriorGunGlass = FParse::Param(FCommandLine::Get(), TEXT("PriorGunGlass"));
+		const int32 Pane = Piece->GetMaterialIndex(TEXT("gun_glass"));
+		if (!bPriorGunGlass && Pane != INDEX_NONE)
+		{
+			UMaterialInterface* Late = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Weapons/Space/M_gun_glass_late.M_gun_glass_late"));
+			if (Late) { Piece->SetMaterial(Pane, Late); }
+			else { UE_LOG(LogTemp, Warning, TEXT("[gun glass] M_gun_glass_late is missing (Tools/unreal/import_gun_glass.py makes it): the old pane stays")); }
+		}
 		Piece->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		Piece->SetupAttachment(GetMesh());
 		Piece->RegisterComponent();
@@ -1528,7 +1538,16 @@ void ASpaceCharacter::Tick(const float DeltaSeconds)
 
 	// 1st-person ADS sight alignment + subtle procedural breathing sway & recoil kickback.
 	const bool bWantFirstPersonAds = bPlayerAiming && !bThirdPerson && ThirdPersonBlend01 < 0.25f;
-	FirstPersonAdsAlpha = FMath::FInterpTo(FirstPersonAdsAlpha, bWantFirstPersonAds ? 1.0f : 0.0f, SafeDt, 14.0f);
+	// (Let go, it was out of the picture within one frame, and its ghost stood in the grass for five more: the smoothing over several frames only knows that
+	// something has gone from a place if it is still to be seen somewhere else. So it is lowered as fast as arms do it, and stays in view on its way.)
+	static const bool bPriorLetGo = FParse::Param(FCommandLine::Get(), TEXT("PriorLetGo"));
+	if (bWantFirstPersonAds || bPriorLetGo) { FirstPersonAdsAlpha = FMath::FInterpTo(FirstPersonAdsAlpha, bWantFirstPersonAds ? 1.0f : 0.0f, SafeDt, 14.0f); }
+	else
+	{
+		// (Whoever wants something else from it, to run, to jump, to fire from the hip, to load or take another, does not wait for that.)
+		const bool bHaste = bPlayerSprinting || Commands.bFire || Commands.bJump || Movement->IsFalling() || ReloadTimerSec > 0. || EquipTimerSec > 0. || UnequipTimerSec > 0.;
+		FirstPersonAdsAlpha = FMath::FInterpConstantTo(FirstPersonAdsAlpha, 0.0f, SafeDt, bHaste ? 8.f : 3.33f);
+	}
 	UStaticMeshComponent* ActiveGunComp = (Item == ESpaceItem::Rifle)
 		? Rifle.Get()
 		: (Item == ESpaceItem::Pistol ? Pistol.Get() : nullptr);
