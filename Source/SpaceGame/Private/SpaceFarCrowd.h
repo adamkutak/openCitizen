@@ -12,7 +12,7 @@ class UAnimRuntimeTransformProviderData;
 
 /**
  * People too far off to be anybody: no actor, no capsule, no mind, only a figure drawn many times that walks along the streets and round
- * their corners, or stands with others. A proof so far, with -FarCrowd=<how many>; nothing else in the game knows of them. (-FarCrowdFrom=<m>: nobody of
+ * their corners, or stands with others. -FarCrowd=<how many>, 300 without it, 0 for none; nothing else in the game knows of them. (-FarCrowdFrom=<m>: nobody of
  * them nearer to the eye than this.) All figures have the same bones in the same order. They
  * fall into a few builds: each walk is posed once for a build, and its figures take over the movement of the bones, which leaves everybody
  * their own size. (A joint that lies a few centimetres elsewhere is no more than a pixel from 35 m on.) What the engine offers and what
@@ -21,7 +21,7 @@ class UAnimRuntimeTransformProviderData;
 class FSpaceFarCrowd
 {
 public:
-	/** How many are asked for on the command line; 0 without -FarCrowd. */
+	/** How many there may be: 300, or what -FarCrowd says. */
 	static int32 Asked();
 	~FSpaceFarCrowd();
 	struct FWay { FVector From, To; double Half = 300.; }; // half: how far from the middle one can walk, cm

@@ -71,7 +71,7 @@ namespace SpaceStallPlaces
 
 bool FSpaceStallPlaces::On()
 {
-	static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("StallPlaces"));
+	static const bool bOn = !FParse::Param(FCommandLine::Get(), TEXT("PriorStallPlaces"));
 	return bOn;
 }
 

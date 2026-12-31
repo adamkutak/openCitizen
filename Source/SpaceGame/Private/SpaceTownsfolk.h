@@ -114,7 +114,7 @@ private:
 	/** In a big city with quarters of its own: the streets near the eye. False where there is no plan of them (or with -PriorWardFolk). */
 	bool Wards(ASpaceSite& Site);
 	const struct FSpaceWardStreets* Ward = nullptr;
-	TSharedPtr<class FSpaceFarCrowd> Far; // -FarCrowd=<how many>: once, along the streets the eye first sees
+	TSharedPtr<class FSpaceFarCrowd> Far; // -FarCrowd=<how many>, 0 for none: once, along the streets the eye first sees
 	TArray<FVector2D> LineIs; // of each line there: how far from its middle one can stand, cm, and how many people belong on a metre of it
 
 	TArray<TPair<FVector, FVector>> Lines;
