@@ -8,6 +8,8 @@
 #include "PlanetActor.h"
 #include "SpaceShipSky.h"
 #include "SpaceShrike.h"
+#include "SpaceShipStance.h"
+#include "SpaceSlopeLanding.h"
 #include "SpaceWyvernLanding.h"
 #include "PlanetUnreal.h"
 
@@ -1051,6 +1053,53 @@ void ASpaceShip::TickClearing()
 		}
 	}
 	PlaceParts();
+}
+
+bool ASpaceShip::FeetPlane(const FVector& AtCm, const FQuat& Attitude, double& OutHeightM, FVector& OutUp, double& OutSlopeDeg, double& OutHighM) const
+{
+	static const bool bOn = !FParse::Param(FCommandLine::Get(), TEXT("PriorSlopeLanding"));
+	if (!bOn || !Planet || !(bLanded || IsGearGoingDown())) { return false; }
+	const FSpaceShipClass& Kind = Class();
+	const bool bWyvern = bWyvernRefit && Kind.Id.StartsWith(TEXT("wyvern"));
+	const SpaceShipStance::FStance* Stance = bWyvern ? nullptr : SpaceShipStance::Of(Kind.Id);
+	if (!bWyvern && !Stance) { return false; }
+	const planet::Vec3d Here = Planet->ToPlanetM(AtCm);
+	const planet::Vec3d Up = planet::normalized(Here);
+	const double MiddleM = spaceflight::SurfaceHeightM(*Planet, Up);
+	if (planet::length(Here) - Planet->Terrain().radiusM() - MiddleM > 30.0) { return false; }
+	const FVector Sky = PlanetUnreal::Direction(Up);
+	const FVector Fore = FVector::VectorPlaneProject(Attitude.GetForwardVector(), Sky).GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
+	const FVector Right = FVector::CrossProduct(Sky, Fore).GetSafeNormal();
+	const auto Beneath = [&](const double X, const double Y)
+	{
+		return spaceflight::SurfaceHeightM(*Planet, planet::normalized(Planet->ToPlanetM(AtCm + (Fore * X + Right * Y) * 100.0)));
+	};
+	std::array<spaceflight::slope::Foot, 6> Feet{};
+	int32 Count = 0;
+	const auto Add = [&](const double X, const double Y) { if (Count < 6) { Feet[Count++] = {X, Y, Beneath(X, Y)}; } };
+	if (bWyvern) { Add(7.45, 0.0); Add(-2.2, -3.15); Add(-2.2, 3.15); }
+	else { for (const FVector& Foot : Stance->Feet) { Add(Foot.X, Foot.Y); } }
+	const spaceflight::slope::Plane Plane = spaceflight::slope::Lay(Feet, Count, spaceflight::slope::MostGrade());
+	OutSlopeDeg = Plane.SlopeDeg;
+	OutHighM = MiddleM;
+	for (int32 Index = 0; Index < Count; ++Index) { OutHighM = FMath::Max(OutHighM, Feet[Index].GroundM); }
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		OutHighM = FMath::Max(OutHighM, Beneath(Kind.HullMiddleM.X + (Index & 1 ? .85 : -.85) * Kind.HullHalfM.X,
+			Kind.HullMiddleM.Y + (Index & 2 ? .85 : -.85) * Kind.HullHalfM.Y));
+	}
+	const FVector Normal = Sky - Fore * Plane.Fore - Right * Plane.Right;
+	// (Not with a knoll between the legs in her belly.)
+	OutHeightM = FMath::Max(Plane.HeightM, MiddleM - 0.65) + Kind.GearM * (Normal.Size() - 1.0);
+	OutUp = Normal.GetSafeNormal();
+	return true;
+}
+
+void ASpaceShip::StandPlane(const FVector& AtCm, const FQuat& Attitude, double& OutHeightM, FVector& OutUp) const
+{
+	// (Put down by one plane and carried by another she hung a few centimetres over her feet, in the air, with her lift jets lit.)
+	double SlopeDeg = 0.0, HighM = 0.0;
+	if (!FeetPlane(AtCm, Attitude, OutHeightM, OutUp, SlopeDeg, HighM)) { GroundPlane(AtCm, Attitude, OutHeightM, OutUp); }
 }
 
 void ASpaceShip::GroundPlane(const FVector& AtCm, const FQuat& Attitude, double& OutHeightM, FVector& OutUp) const

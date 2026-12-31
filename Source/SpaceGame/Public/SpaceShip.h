@@ -1208,6 +1208,13 @@ private:
 	 * under her four quarters, raised to clear the highest of them and the foot of her ramp (so no leg is buried).
 	 */
 	void GroundPlane(const FVector& AtCm, const FQuat& Attitude, double& OutHeightM, FVector& OutUp) const;
+	/** What she is stood on when she is put somewhere: the same plane that carries her from then on. */
+	void StandPlane(const FVector& AtCm, const FQuat& Attitude, double& OutHeightM, FVector& OutUp) const;
+	/** The three fighters' own ground (-SlopeLanding): the plane of their feet, how steep it is, and the highest ground under the hull. */
+	bool FeetPlane(const FVector& AtCm, const FQuat& Attitude, double& OutHeightM, FVector& OutUp, double& OutSlopeDeg, double& OutHighM) const;
+	double SteepHoldM = 0.0;       // how far off a hillside that refuses her she is kept
+	bool bSteepRefused = false;
+	double SteepClock = 0.0;
 	TArray<int32> Clearings;
 	TWeakObjectPtr<class APlanetActor> ClearedOn;
 	FVector ClearedAt = FVector::ZeroVector;

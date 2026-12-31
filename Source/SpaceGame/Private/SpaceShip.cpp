@@ -8,6 +8,7 @@
 #include "SpaceSeatLevel.h"
 #include "SpaceIntakeLight.h"
 #include "SpaceShipStance.h"
+#include "SpaceSlopeLanding.h"
 #include "SpaceWyvernSecond.h"
 #include "SpaceWyvernCabin.h"
 #include "SpaceWyvernGlass.h"
@@ -320,7 +321,7 @@ void ASpaceShip::SetClass(const FString& Id)
 		const FQuat Attitude = GetActorQuat();
 		double GroundM = 0.0;
 		FVector GroundUp = PlanetUnreal::Direction(Up);
-		GroundPlane(Here, Attitude, GroundM, GroundUp);
+		StandPlane(Here, Attitude, GroundM, GroundUp);
 		const FVector Ahead = FVector::VectorPlaneProject(Attitude.GetForwardVector(), GroundUp).GetSafeNormal(UE_SMALL_NUMBER, Attitude.GetForwardVector());
 		const FVector SeatedLoc = Planet->FromPlanetM(Up * (Terrain.radiusM() + GroundM + Class().GearM));
 		SetActorLocationAndRotation(SeatedLoc, FRotationMatrix::MakeFromXZ(Ahead, GroundUp).Rotator());
@@ -772,7 +773,7 @@ void ASpaceShip::Park(APlanetActor* InPlanet, const planet::Vec3d& GroundDir, co
 	double GroundM = 0.0;
 	FVector GroundUp;
 	bLanded = bWasLanded = true;
-	GroundPlane(Planet->FromPlanetM(Up * (Terrain.radiusM() + spaceflight::SurfaceHeightM(*Planet, Up))), Upright, GroundM, GroundUp);
+	StandPlane(Planet->FromPlanetM(Up * (Terrain.radiusM() + spaceflight::SurfaceHeightM(*Planet, Up))), Upright, GroundM, GroundUp);
 	const FVector Location = Planet->FromPlanetM(Up * (Terrain.radiusM() + GroundM + Class().GearM));
 	SetActorLocationAndRotation(Location, FRotationMatrix::MakeFromXZ(PlanetUnreal::Direction(Ahead), GroundUp).Rotator());
 	ResetHelm();
@@ -1999,14 +2000,39 @@ void ASpaceShip::Tick(const float DeltaSeconds)
 		if (HeightM - GroundM < 300.0)
 		{
 			// (Close to it: a long ship measures the ground under all of her.)
-			GroundPlane(Location, Attitude, GroundM, GroundUp);
+			double SlopeDeg = 0.0, HighM = 0.0;
+			if (!FeetPlane(Location, Attitude, GroundM, GroundUp, SlopeDeg, HighM))
+			{
+				GroundPlane(Location, Attitude, GroundM, GroundUp);
+				bSteepRefused = false;
+			}
+			else
+			{
+				// A hillside too steep to stand on does not take her while a pilot flies her: she is eased off it and stays in the hover.
+				bSteepRefused = !bWasLanded && !bOnSurface && DeckGapM > 30.0 && Pilot && bPowerPlantOnline && bEnginesOnline
+					&& VelocityCm.Size() < 4000.0 && spaceflight::slope::Refuses(bSteepRefused, SlopeDeg);
+				if (bSteepRefused)
+				{
+					const double AboveM = planet::length(Position) - Terrain.radiusM() - GroundM - StandM();
+					SteepHoldM = spaceflight::slope::Hold(SteepHoldM, HighM - GroundM + spaceflight::slope::ClearM, AboveM, Dt);
+					GroundUp = PlanetUnreal::Direction(Up);
+					SteepClock = Commands.Up < -0.02 && AboveM < SteepHoldM + 0.3 ? SteepClock + Dt : 0.0;
+					if (SteepClock > 0.6)
+					{
+						SteepClock = -3.0;
+						Say(TEXT("TOO STEEP TO SET DOWN   FIND FLATTER GROUND"));
+					}
+				}
+			}
 		}
-		const double FloorM = Terrain.radiusM() + GroundM + StandM();
-		bLanded |= planet::length(Position) <= FloorM + 0.02;
+		else { bSteepRefused = false; }
+		if (!bSteepRefused) { SteepHoldM = SteepClock = 0.0; }
+		const double FloorM = Terrain.radiusM() + GroundM + StandM() + SteepHoldM;
+		bLanded |= !bSteepRefused && planet::length(Position) <= FloorM + 0.02;
 		if (planet::length(Position) < FloorM)
 		{
 			const FVector UpCm = PlanetUnreal::Direction(Up);
-			ImpactMps = FMath::Max(ImpactMps, FMath::Max(-FVector::DotProduct(VelocityCm, UpCm), 0.0) * 0.01);
+			ImpactMps = bSteepRefused ? ImpactMps : FMath::Max(ImpactMps, FMath::Max(-FVector::DotProduct(VelocityCm, UpCm), 0.0) * 0.01);
 			Location = Planet->FromPlanetM(Up * FloorM);
 			VelocityCm -= UpCm * FMath::Min(FVector::DotProduct(VelocityCm, UpCm), 0.0);
 		}

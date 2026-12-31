@@ -117,7 +117,7 @@ namespace spaceflight
 		double RightGrade = 0.0;
 	};
 
-	LandingPlane FitWyvernFeet(double CentreM, double NoseM, double PortM, double StarboardM);
+	LandingPlane FitWyvernFeet(double CentreM, double NoseM, double PortM, double StarboardM, double MostGrade = .14);
 
 	// The caller rotates by RotationRad, then applies DeltaMps in that NEW frame.
 	// With no thrust or external forces DeltaMps stays exactly zero through any roll.

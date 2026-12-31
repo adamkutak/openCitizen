@@ -102,12 +102,12 @@ namespace spaceflight
 		return GapM < Need && HorizontalMps < 42.0;
 	}
 
-	LandingPlane FitWyvernFeet(const double CentreM, const double NoseM, const double PortM, const double StarboardM)
+	LandingPlane FitWyvernFeet(const double CentreM, const double NoseM, const double PortM, const double StarboardM, const double MostGrade)
 	{
 		// Feet in Content/Ships/V7/wyvern_v7_report.json. Limit bank and pitch
 		// independently, raising the plane if the ground is steeper at one foot.
-		const double Pitch = clampd((NoseM - (PortM + StarboardM) * 0.5) / 9.65, -0.14, 0.14);
-		const double Bank = clampd((StarboardM - PortM) / 6.30, -0.14, 0.14);
+		const double Pitch = clampd((NoseM - (PortM + StarboardM) * 0.5) / 9.65, -MostGrade, MostGrade);
+		const double Bank = clampd((StarboardM - PortM) / 6.30, -MostGrade, MostGrade);
 		const double Aft = std::max(PortM + 3.15 * Bank, StarboardM - 3.15 * Bank) + 2.20 * Pitch;
 		const double Height = std::max(std::max(NoseM - 7.45 * Pitch, Aft), CentreM - 0.65);
 		return {Height, Pitch, Bank};

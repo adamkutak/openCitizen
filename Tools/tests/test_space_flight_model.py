@@ -99,6 +99,9 @@ class TestSpaceFlightModel(unittest.TestCase):
     def test_field_survey(self):
         self._build("FieldSurvey.cpp")
 
+    def test_slope_landing(self):
+        self._build("SlopeLanding.cpp")
+
     def test_courier_transfer(self):
         self._build("Courier.cpp")
 
