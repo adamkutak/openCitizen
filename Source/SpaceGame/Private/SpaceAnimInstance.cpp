@@ -808,6 +808,7 @@ namespace
 		FTransform MeshInSupport = FTransform::Identity;
 		double ContactDeltaSeconds = 0.;
 		bool bPlayerStride = false;
+		bool bStepsFar = false; // too far off for measured footsteps, and still by the same count of steps
 		bool bResidentStride = false; // the same measured walk, but somebody else's
 		const UAnimSequence* OwnArms = nullptr; // through a captured turn or stop the hands stay in the pockets, or folded, or behind the back
 		float OwnArmsAt = 0.f, OwnArmsShare = 0.f;
@@ -5933,8 +5934,9 @@ namespace
 			const UPoseSearchDatabase* TargetDb = ActiveDatabase.Get();
 			// A search can replace the calibrated take with a loop at an
 			// unrelated phase. Keep support-relative travel through the gait.
-			const bool bDrivenStride = SmartParams.bPlayerStride && (SmartParams.GroundSpeedCm > 15.f
-				|| SmartParams.Transition.Weight > 0.);
+			// (Nor for somebody 13 m off: the search had them in another walk at another point of the stride, and as they came near their legs changed places.)
+			const bool bDrivenStride = (SmartParams.bPlayerStride && (SmartParams.GroundSpeedCm > 15.f
+				|| SmartParams.Transition.Weight > 0.)) || (SmartParams.bStepsFar && SmartParams.GroundSpeedCm > 15.f);
 			const bool bMotionMatchEligible = bMetaHumanActive
 				&& !bDrivenStride
 				&& !SmartParams.bBlendingGaits
@@ -9360,6 +9362,9 @@ void USpaceAnimInstance::NativeUpdateAnimation(const float DeltaSeconds)
 		if (const ASpaceNpc* Walker = Cast<ASpaceNpc>(GetOwningActor()))
 		{
 			FSpaceAnimProxy& Proxy = GetProxyOnGameThread<FSpaceAnimProxy>();
+			// (-PriorFarWalk: from 13 m on the walk was picked anew by its look, at another point of the stride. Left and right changed places on the way over, and no foot ever stood.)
+			static const bool bPriorFarWalk = FParse::Param(FCommandLine::Get(), TEXT("PriorFarWalk"));
+			Proxy.SmartParams.bStepsFar = !bPriorFarWalk && (!Proxy.SmartParams.CombatEval.bCombatOrCarryActive || Proxy.SmartParams.CombatEval.bIsCrateCarry);
 			const int32 Mine = SpaceWalks::Of(Walker->GaitSeed());
 			const SpaceWalks::FKind& Kind = SpaceWalks::Kind(FMath::Max(0, Mine));
 			OwnWalk = Kind.bLong ? Library.FindRef(ResidentWalkTake()).Get() : SpaceWalks::Clip(Mine);
