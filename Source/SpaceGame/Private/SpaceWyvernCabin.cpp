@@ -822,7 +822,7 @@ void FSpaceWyvernCabin::UpdateLighting(const bool bPowered, const bool bNear)
 	const int32 Mask = (bPowered ? 1 : 0) | (bNear ? 2 : 0) | (bRamp ? 4 : 0) | (bNormal ? 8 : 0)
 		| (bBed ? 16 : 0) | (bTask ? 32 : 0) | (bSelected ? (Selected+1)*64 : 0)
 		| (bLoading ? 512 : 0) | (bInstruments ? 1024 : 0) | (bRed ? 2048 : 0) | (bBench ? 4096 : 0)
-		| (FSpaceSeatLevel::Step() << 13);
+		| (FSpaceSeatLevel::Step() << 13);	// (sixteen bits)
 	if (Mask == Lighting) { return; }
 	Lighting = Mask;
 	const auto Set = [bPowered](const TWeakObjectPtr<UMaterialInstanceDynamic>& MID, const float Value)
@@ -843,7 +843,7 @@ void FSpaceWyvernCabin::UpdateLighting(const bool bPowered, const bool bNear)
 		Set(Chill[i], bNormal ? 356.f : 23.f);
 	}
 	{
-		const float Room = FSpaceSeatLevel::Share(), Door = FSpaceSeatLevel::Afar();
+		const float Room = FSpaceSeatLevel::OneEye(*Ship) ? FSpaceSeatLevel::ShareInCabin() : FSpaceSeatLevel::Share(), Door = FSpaceSeatLevel::Afar();
 		UPointLightComponent* Fixed[] = {BerthLight.Get(), TaskLight.Get(), DeskLamp.Get(), BedLamp.Get(), DoorLamp.Get()};
 		for (int32 I = 0; I < 5; ++I)
 		{
@@ -966,7 +966,8 @@ void FSpaceWyvernCabin::UpdateRampLamps(const FVector& EyeCm)
 	const FVector Eye = Ship->GetActorTransform().InverseTransformPosition(EyeCm);
 	const double Aboard = FMath::Abs(Eye.Y) < 230. && Eye.Z > -60. && Eye.Z < 330. && Eye.X < 900. ? FMath::SmoothStep(-1000.,-760.,Eye.X) : 0.;
 	EntryAboard += (Aboard-EntryAboard)*.075;		// (every .08 s: about a second)
-	Inside *= FMath::Lerp(1.,.28,EntryAboard);
+	// (With one eye aboard its share of the hold's light goes up like that of the other lamps there.)
+	Inside *= FMath::Lerp(1.,FSpaceSeatLevel::OneEye(*Ship) ? .28*FSpaceSeatLevel::ShareInCabin()/FSpaceSeatLevel::Share() : .28,EntryAboard);
 	if (auto* Lamp = EntryLamp.Get())
 	{
 		if (Lamp->IsVisible() != (Inside > 0.)) { Lamp->SetVisibility(Inside > 0.); }

@@ -1434,7 +1434,7 @@ void ASpaceShip::ApplyCabinLightState()
 			const FLinearColor BaseColor = PoolPtr && PoolPtr->Slots.IsValidIndex(Index) ? PoolPtr->Slots[Index].Color : FLinearColor(1.f, 0.93f, 0.82f);
 			const FLinearColor Lit = FMath::Lerp(BaseColor, FLinearColor(1.f, 0.08f, 0.04f), static_cast<float>(EffectiveRed));
 			Lamp->SetLightColor(Lit);
-			Lamp->SetIntensity(BaseLumens * DimScale * FSpaceSeatLevel::Share());
+			Lamp->SetIntensity(BaseLumens * DimScale * FSpaceSeatLevel::ShareAt(*this, ToShipM(Lamp->GetComponentLocation())));
 			Lamp->SetVisibility(!bOff);
 		}
 	}
@@ -6454,7 +6454,8 @@ void ASpaceShip::TickLamps(const double Dt)
 		{
 			Colour = FLinearColor(0.9f, 0.95f, 1.f) * (0.4f + 0.6f * Blink);
 		}
-		// (In nits, for a camera exposed for daylight; a sound line's junction is left dim.)
-		LampLooks[Index]->SetVectorParameterValue(TEXT("Glow"), Colour * (bLine && Sound >= 0.95f ? 400.f : 9000.f));
+		// (In nits, for a camera exposed for daylight; a sound line's junction is left dim. By day it goes up with the cabin's lamps, or its catches look switched off.)
+		const float Dim = bLine && Systems.Conduits().IsValidIndex(Which) ? 400.f*FMath::Max(1.f, FSpaceSeatLevel::ShareAt(*this, Systems.Conduits()[Which].JunctionM)) : 400.f;
+		LampLooks[Index]->SetVectorParameterValue(TEXT("Glow"), Colour * (bLine && Sound >= 0.95f ? Dim : 9000.f));
 	}
 }
