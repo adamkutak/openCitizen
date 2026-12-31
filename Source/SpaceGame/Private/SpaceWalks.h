@@ -43,6 +43,10 @@ namespace SpaceWalks
 	/** How far neck and head have to come up in one of these clips, rad; 0 for any other. The performer's markers were zeroed with the head tipped, so on our skeleton all of
 	 * them looked at the ground 5 m ahead, on the phone and proud alike, and by turns. Any thread. (-PriorNape) */
 	float LiftOf(const UAnimSequence* Clip);
+	/** How far their back has to come forward, rad (down); 0 for any other. The performer's skeleton has an upright back at rest and ours leans behind its hips there, which was
+	 * lost in the transfer: the plain walk leant 1.9 degrees back and the engine's own leans 2.1 forward. Not where a hand rests on the hips or in a pocket, nor for the tired,
+	 * who are bent as it is. Any thread. (-PriorWalksUpright: as they were captured, the hips ahead and the chest hanging back.) */
+	float LeanOf(const UAnimSequence* Clip);
 	/** The same lift on a clip's own pose, for whoever plays it without our anim instance (SpaceFarCrowd.cpp): from the foot of the neck .57 of it, the rest half-way up, as LiftHead does. */
 	void Lift(FCompactPose& Pose, const UAnimSequence* Clip);
 	/** What a step of theirs is of a step in the clips. A clip turns joints, so on shorter legs it goes less far; with one distance for everybody the feet were
