@@ -151,6 +151,16 @@ float SpaceWalks::LiftOf(const UAnimSequence* Clip)
 	return 0.f;
 }
 
+float SpaceWalks::LeanOf(const UAnimSequence* Clip)
+{
+	static const bool bOn = !FParse::Param(FCommandLine::Get(), TEXT("PriorWalksUpright"));
+	// (Not the tired and those with a hand away: they have a back of their own.)
+	constexpr uint32 Set = 1u<<Plain | 1u<<Proud | 1u<<Folded | 1u<<CallLeft | 1u<<CallRight;
+	// (3.3 degrees from the hips to the neck, and .82 of what the lower back turns arrives there.)
+	for (int32 K = 0; bOn && Clip && K < 2*Count; ++K) { if (Low[K] == Clip) { return Set>>(K/2)&1u ? -FMath::DegreesToRadians(3.3f/.817f) : 0.f; } }
+	return 0.f;
+}
+
 void SpaceWalks::Lift(FCompactPose& Pose, const UAnimSequence* Clip)
 {
 	const float Rad = LiftOf(Clip);

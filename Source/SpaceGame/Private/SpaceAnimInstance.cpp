@@ -629,6 +629,14 @@ namespace
 		if (Rad != 0.f) { ApplyDistributedLookAt(Pose, 0.f, Rad, Neck, Shares, 2); }
 	}
 
+	/** A captured walk whose back came over too far behind its hips (SpaceWalks::LeanOf): forward over the lower back; arms, neck and head hold as they were. */
+	void BringBack(FCompactPose& Pose, const float Rad)
+	{
+		static const TCHAR* const Bones[] = {TEXT("spine_01"), TEXT("spine_02"), TEXT("spine_03"), TEXT("clavicle_l"), TEXT("clavicle_r"), TEXT("neck_01")};
+		static const float Shares[] = {.4f, .35f, .25f, -1.f, -1.f, -1.f};
+		if (Rad != 0.f) { ApplyDistributedLookAt(Pose, 0.f, Rad, Bones, Shares, 6); }
+	}
+
 	// In a close conversation an authored glance away should carry the hands
 	// and shoulders, with the eyes returning to the visitor. Work in mesh space
 	// (+Y faces forward) so the correction also holds on the far side of a moon.
@@ -5902,6 +5910,7 @@ namespace
 					if (AccumulatedWeight <= 0.f)
 					{
 						Sample.Clip->GetAnimationPose(OutPoseData, FAnimExtractContext(static_cast<double>(Sample.Time), true));
+						BringBack(OutPoseData.GetPose(), SpaceWalks::LeanOf(Sample.Clip));
 						LiftHead(OutPoseData.GetPose(), SpaceWalks::LiftOf(Sample.Clip));
 					}
 					else
@@ -5913,6 +5922,7 @@ namespace
 						Curve.InitFrom(Output.Curve);
 						FAnimationPoseData Next(Pose, Curve, Attributes);
 						Sample.Clip->GetAnimationPose(Next, FAnimExtractContext(static_cast<double>(Sample.Time), true));
+						BringBack(Pose, SpaceWalks::LeanOf(Sample.Clip));
 						LiftHead(Pose, SpaceWalks::LiftOf(Sample.Clip));
 						FAnimationRuntime::BlendTwoPosesTogetherInPlace(
 							OutPoseData,
