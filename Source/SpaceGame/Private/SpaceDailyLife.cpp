@@ -451,6 +451,13 @@ bool FSpaceDailyLife::Serve(ASpaceNpc& Who, const double Dt)
 	{
 		if (Stop < 0) { Stop = 0; StopFor = 0.; }
 		else if ((StopFor += Dt) > Stops[Stop].Value && Stop+1 < Stops.Num()) { ++Stop; StopFor = 0.; }
+		// (The cup stands: the bowl next, not two seconds of looking at it first. -PriorSets.)
+		static const bool bOneGo = !FParse::Param(FCommandLine::Get(), TEXT("PriorSets"));
+		if (bOneGo && Stop+1 < Stops.Num() && Stops[Stop].Key == EAct::TraySet && Routine.Act() == EAct::TraySet && Routine.Now().Placed[1] != EItem::None)
+		{
+			if ((SetFor += Dt) > .45) { Who.ErrandFor -= FMath::Max(0., Stops[Stop].Value-StopFor); ++Stop; StopFor = SetFor = 0.; }
+		}
+		else { SetFor = 0.; }
 		Wanted = Stops[Stop].Key;
 	}
 	else if (Stop >= 0) { Stop = -1; }

@@ -323,7 +323,7 @@ private:
 	TArray<TPair<SpaceDaily::EAct, double>> Stops;
 	SpaceDaily::EAct Moving = SpaceDaily::EAct::None;
 	int32 Stop = -1;
-	double StopFor = 0.;
+	double StopFor = 0., SetFor = 0.;
 	bool bDuty = false;
 	double Expects = 0.; // at a counter: somebody is bringing them something
 	bool bWasTalking = false;
