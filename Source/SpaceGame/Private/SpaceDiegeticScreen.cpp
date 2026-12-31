@@ -648,7 +648,7 @@ void USpaceDiegeticScreenComponent::TickScreen(const double DeltaSeconds, const 
 		return;
 	}
 
-	if (bHasPoolLease && Cast<ASpaceShip>(GetOwner()) && FMath::Abs(FSpaceSeatLevel::Share()/SeatShare-1.f) > .03f) { UpdateMaterialEmissive(); }
+	if (const ASpaceShip* Aboard = Cast<ASpaceShip>(GetOwner()); bHasPoolLease && Aboard && FMath::Abs(FSpaceSeatLevel::ShareAt(*Aboard, Aboard->ToShipM(GetComponentLocation()))/SeatShare-1.f) > .03f) { UpdateMaterialEmissive(); }
 	const int32 Priority = (NewTier == ESpaceScreenRefreshTier::FocusedOrCockpit) ? 100 : 50;
 	UTextureRenderTarget2D* LeasedRT = nullptr;
 	bHasPoolLease = FSpaceDiegeticScreenPool::Get().Acquire(this, ResolutionPx.X, ResolutionPx.Y, Priority, LeasedRT);
@@ -1206,7 +1206,8 @@ void USpaceDiegeticScreenComponent::UpdateMaterialEmissive()
 	// Powered cockpit ShipMFDs use sunlight-readable avionics luminance (9500 nits) so telemetry
 	// remains razor-sharp in bright daylight cockpits as well as dark/interior bays.
 	// (Those on a ship go down with the light outside: SpaceSeatLevel.h.)
-	SeatShare = bHasPoolLease && Cast<ASpaceShip>(GetOwner()) ? FSpaceSeatLevel::Share() : 1.f;
+	const ASpaceShip* Aboard = Cast<ASpaceShip>(GetOwner());
+	SeatShare = bHasPoolLease && Aboard ? FSpaceSeatLevel::ShareAt(*Aboard, Aboard->ToShipM(GetComponentLocation())) : 1.f;
 	const float Nits = SeatShare * (!bHasPoolLease
 		? 0.0f
 		: (!bPowered

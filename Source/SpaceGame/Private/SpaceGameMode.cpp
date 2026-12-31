@@ -6,6 +6,7 @@
 #include "SpaceReview.h"
 #include "SpaceShipMeter.h"
 #include "SpaceSeatLevel.h"
+#include "SpaceOneEye.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "PBDRigidsSolver.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -2799,12 +2800,22 @@ void ASpaceGameMode::Tick(const float DeltaSeconds)
 				// eight stops over and pure white, and the dust between the stars as bright as the lamps. The hull in the window takes the
 				// floor up with it, and what is left between the two is taken in locally further down.
 				static const bool bPriorHulls = FParse::Param(FCommandLine::Get(),TEXT("PriorHullMeter"));
+				static bool bOneEyeAboard = false;
 				const double AboardInSpace = bOldMeter || bPriorHulls || bPriorOrbit ? 0. : OrbitBlend * Room;
 				const double HullOutside = AboardInSpace * HullsInView * FMath::SmoothStep(-.30,-.05,SinSunElev);
 				if (AboardInSpace > 0.)
 				{
 					const double Floor = Meter.AutoExposureMinBrightness + 1.1 * AboardInSpace;
 					Meter.AutoExposureMinBrightness = static_cast<float>(FMath::Lerp(Floor, FMath::Max(Floor, OutdoorMinEV - 3.), HullOutside));
+				}
+				// Aboard a ship with one eye the cabin's never opens more than half a stop past the seat's; her lamps make up the rest (SpaceOneEye.h).
+				// (Who steps out keeps it until the roof is gone from over them, or the floor would dip on the ramp.)
+				{
+					const double SeatEV = SpaceOneEye::SeatEV(SurfaceOutdoorMinEV + .68*Day, OrbitBlend, bPriorOrbit ? 0. : FMath::SmoothStep(-.30,-.05,SinSunElev), Day*WeatherLight.EyeEV);
+					const bool bOneEye = !bOldMeter && Ship && FSpaceSeatLevel::OneEye(*Ship);
+					bOneEyeAboard = bOneEye && (Ship->IsInCabin(Eye) || (bOneEyeAboard && !bTeleported && Room > .05));
+					FSpaceSeatLevel::Aboard(SeatEV, Day, bOneEyeAboard, bTeleported);
+					if (bOneEyeAboard) { Meter.AutoExposureMinBrightness = static_cast<float>(SpaceOneEye::CabinEV(Meter.AutoExposureMinBrightness, SeatEV, Day, Room, FSpaceSeatLevel::Give())); }
 				}
 				// Between houses the least brightness moves with the roof alone: half a stop a second up; one down, more the
 				// further it still has to go: who walks into a dark hall has to see. Out in the sun it is free, and the
@@ -2824,7 +2835,7 @@ void ASpaceGameMode::Tick(const float DeltaSeconds)
 				if (ShadeEye > 0.)
 				{
 					FSpaceEyeReading::Begin();
-					const bool bStreet = IndoorState.bNearCity && ActiveWorld && bHasAtmo && !(Ship && (Ship->HasPilot() || Ship->IsBelowDecks(Eye)));
+					const bool bStreet = !bOneEyeAboard && IndoorState.bNearCity && ActiveWorld && bHasAtmo && !(Ship && (Ship->HasPilot() || Ship->IsBelowDecks(Eye)));
 					const double Share = bStreet ? FMath::SmoothStep(0., .5, Day) * (1. - FMath::SmoothStep(.35, .75, Portrait)) : 0.; // a sunlit face close by keeps its light
 					IndoorState.Street.Look(Meter.AutoExposureMinBrightness - Meter.AutoExposureBias - FSpaceEyeReading::Scene(), Room, ShadeEye, Share, DeltaSeconds, bTeleported);
 					FSpaceEyeReading::Opened = IndoorState.Street.Opened;
@@ -2875,6 +2886,7 @@ void ASpaceGameMode::Tick(const float DeltaSeconds)
 					UE_LOG(LogTemp,Display,TEXT("[eye] exposure=%.2f scene=%.2f stops, floor=%.2f bias=%.2f roof=%.2f key=%.2f vote=%d sun=%d blocked=%.2f skyloss=%.2f ahead=%d of %d in shade, sun from %d high %.0f"),
 						FSpaceEyeReading::Stops(),FSpaceEyeReading::Scene(),Meter.AutoExposureMinBrightness,Meter.AutoExposureBias,Room,Portrait,IndoorState.RoofVote,IndoorState.bSunOnEye,IndoorState.SunBlocked,IndoorState.SkyLoss,
 						IndoorState.ShadeAhead < 0 ? 0 : IndoorState.ShadeAhead % 10, IndoorState.ShadeAhead < 0 ? 0 : IndoorState.ShadeAhead / 10, IndoorState.SunBearing, SunElevDeg);
+					FSpaceSeatLevel::Trace();
 					UE_LOG(LogTemp,Display,TEXT("[meter] roof=%.2f deck=%.2f hull=%.2f planet=%.0flx min=%.2f bias=%.2f disc=%.2f window=%.2f raw=%.2f pane=%.2f aim=%.2f limb=%.2f street=%.3f key=%.3f hulls=%.2f seat=%d"),
 						Room,IndoorState.Deck,IndoorState.Hull,PlanetLightLux,Meter.AutoExposureMinBrightness,Meter.AutoExposureBias,Disc,IndoorState.Opening,ExposureFloor,Pane,PaneAim,Limb,IndoorState.StreetFace,Portrait,HullsInView,bFromSeat);
 					if (bGroundMeter || bFrontMeter)

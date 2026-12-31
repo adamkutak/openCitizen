@@ -1606,6 +1606,9 @@ def build_emissive_master(folder: str = ROOT_FOLDER):
     mul_seat = _expr(mat, unreal.MaterialExpressionMultiply, 40, 40)
     _connect(mul_emi, "", mul_seat, "A")
     _connect(p_seat, "", mul_seat, "B")
+    # And those behind a cockpit door are run up by day (SpaceOneEye.h).
+    import cabin_lift_material
+    lit = cabin_lift_material.add(mat, mul_seat, "")
 
     mul_base = _expr(mat, unreal.MaterialExpressionMultiply, -140, -120)
     _connect(p_col, "", mul_base, "A")
@@ -1613,7 +1616,7 @@ def build_emissive_master(folder: str = ROOT_FOLDER):
 
     _connect_prop(mul_base, "", mat, unreal.MaterialProperty.MP_BASE_COLOR)
     _connect_prop(p_metal, "", mat, unreal.MaterialProperty.MP_METALLIC)
-    _connect_prop(mul_seat, "", mat, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    _connect_prop(lit, "", mat, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     _connect_prop(p_rough, "", mat, unreal.MaterialProperty.MP_ROUGHNESS)
     return _finish_material(mat, path)
 

@@ -389,6 +389,9 @@ class TestCharacterStride(unittest.TestCase):
     def test_storm_is_the_same_in_flight(self):
         self._compile("RainSpeed")
 
+    def test_one_eye_for_seat_and_cabin(self):
+        self._compile("OneEye")
+
     def _compile(self, source):
         compiler = os.environ.get("CXX") or shutil.which("clang++") or shutil.which("g++")
         if not compiler:
