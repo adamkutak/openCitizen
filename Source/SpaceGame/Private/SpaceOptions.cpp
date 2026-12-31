@@ -37,6 +37,7 @@ void FSpaceOptions::Load()
 	GConfig->GetDouble(Section, TEXT("LookSpeed"), LookSpeed, GGameUserSettingsIni);
 	GConfig->GetBool(Section, TEXT("InvertLook"), bInvertLook, GGameUserSettingsIni);
 	GConfig->GetInt(Section, TEXT("View"), View, GGameUserSettingsIni);
+	GConfig->GetBool(Section, TEXT("ReduceFlashing"), bReduceFlashing, GGameUserSettingsIni);
 	Detail = FMath::Clamp(Detail, 0, Epic);
 	RenderScale = FMath::Clamp(RenderScale, 50, 100);
 	LookSpeed = FMath::Clamp(LookSpeed, 0.3, 2.5);
@@ -54,6 +55,7 @@ void FSpaceOptions::Save() const
 	GConfig->SetDouble(Section, TEXT("LookSpeed"), LookSpeed, GGameUserSettingsIni);
 	GConfig->SetBool(Section, TEXT("InvertLook"), bInvertLook, GGameUserSettingsIni);
 	GConfig->SetInt(Section, TEXT("View"), View, GGameUserSettingsIni);
+	GConfig->SetBool(Section, TEXT("ReduceFlashing"), bReduceFlashing, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 }
 

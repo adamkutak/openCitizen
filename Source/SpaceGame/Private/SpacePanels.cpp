@@ -1337,6 +1337,17 @@ void ASpaceGameMode::PausePage(FSpaceMenuPage& Page)
 		Row.Detail.Glyph = TEXT("part");
 		Row.Detail.Body = TEXT("At 100% the game renders every pixel in the window. Lower values use temporal upscaling and can make fine textures look softer.");
 	}
+	{
+		FSpaceMenuRow& Row = Page.Add(TEXT("Reduce flashing"), FString(), Options.bReduceFlashing ? TEXT("on") : TEXT("off"));
+		Row.Act = [&Options]() { Options.bReduceFlashing = !Options.bReduceFlashing; };
+		Row.ActLeft = Row.Act;
+		Row.ActRight = Row.Act;
+		Row.Hint = TEXT("Lightning is only a slow, soft glow in the clouds.");
+		Row.Detail.Title = FString::Printf(TEXT("Reduce flashing: %s"), Options.bReduceFlashing ? TEXT("on") : TEXT("off"));
+		Row.Detail.Kind = TEXT("PICTURE");
+		Row.Detail.Glyph = TEXT("part");
+		Row.Detail.Body = TEXT("For anyone who is sensitive to flashing light. Storms keep their thunder, but no bolt is drawn and the clouds glow slowly.");
+	}
 
 	Page.Heading(TEXT("HANDLING"));
 	{

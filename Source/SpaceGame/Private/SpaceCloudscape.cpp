@@ -25,6 +25,8 @@
 #include "PlanetPreview.h"
 #include "PlanetWeather.h"
 #include "SpaceNightAir.h"
+#include "SpaceEyeReading.h"
+#include "SpaceFlashLimit.h"
 #include "SpaceStorm.h"
 #include "TextureResource.h"
 #include "UObject/StrongObjectPtr.h"
@@ -343,10 +345,11 @@ namespace
 		planet::Vec3d Stood;
 		float DustFootM = -1.f;
 		// Lightning: the material shows two flashes at a time; the others of a series wait with an age below nought.
-		struct FBolt { planet::Vec3d At; SpaceStorm::FFlash Flash; float Age = 9.f; bool bDeep = false; }; // (deep: inside the great tower)
+		struct FBolt { planet::Vec3d At; SpaceStorm::FFlash Flash; float Age = 9.f; bool bDeep = false; double Fit = 1.; }; // (deep: inside the great tower)
 		FBolt Bolts[2];
 		TArray<FBolt> Coming;
 		float NextBolt = 1.f;
+		SpaceFlashLimit::FLimiter Limit; // over both flashes together
 		FRandomStream Dice{7719};
 	};
 	FStore& Store()
@@ -1329,6 +1332,7 @@ void SpaceCloudscape::Live(UMaterialInstanceDynamic& Look, const APlanetActor& W
 
 	planet::Vec3d Core; // a place inside the great tower, behind the side of it that faces the viewer
 	bool bCore = false;
+	double GreatAwayM = 1.e9; // to the middle of the great storm
 	// The great storm nearest to the viewer has a form of its own. One fades out before the next is chosen, so none ever jumps.
 	const UWorld* Now = World.GetWorld();
 	if (const TSharedPtr<FMap, ESPMode::ThreadSafe>* Map = All.Maps.Find(&World); Map && (*Map)->bReady && !(*Map)->Storms.empty() && Now)
@@ -1358,6 +1362,7 @@ void SpaceCloudscape::Live(UMaterialInstanceDynamic& Look, const APlanetActor& W
 		const planet::Vec3d Shown = M.Great * M.GreatNow;
 		Look.SetVectorParameterValue(TEXT("Hero"), FLinearColor(static_cast<float>(Shown.x), static_cast<float>(Shown.y), static_cast<float>(Shown.z), 0.f));
 		const double AwayM = planet::length(M.Great - Over) * RadiusM;
+		if (M.GreatNow > .5f) { GreatAwayM = AwayM; }
 		if (M.GreatNow > .5f && AwayM < 110000. && AltM < 12000.)
 		{
 			const planet::Vec3d Middle(M.Great.x * C - M.Great.y * S, M.Great.y * C + M.Great.x * S, M.Great.z);
@@ -1371,6 +1376,17 @@ void SpaceCloudscape::Live(UMaterialInstanceDynamic& Look, const APlanetActor& W
 	// a few flashes inside the cloud, near each other, each brighter than the last, and then often one that reaches the ground.
 	const float Dt = static_cast<float>(FMath::Min(Seconds, .1));
 	const UWorld* Level = World.GetWorld();
+	const bool bLimited = SpaceStorm::Limited(), bSlow = SpaceStorm::Slow();
+	if (bLimited) { FSpaceEyeReading::Begin(); }
+	const double Stops = FSpaceEyeReading::Stops();
+	// (In the great storm the eye stands in rain and cloud from the land up to its ice: it sees a kilometre or two, not the flash itself.)
+	const double Uncut = All.Limit.Brake;
+	const double Quiet = All.Limit.Watch(Stops, FSpaceEyeReading::Scene(), Dt);
+	if (Uncut >= 1. && All.Limit.Brake < 1.) { UE_LOG(LogTemp, Display, TEXT("[Weather] flash cut by the hard stop: the eye measured %.2f stops, %.2f before it"), FSpaceEyeReading::Scene(), Quiet); }
+	const SpaceFlashLimit::FEye Sight{Stops, SpaceFlashLimit::BaseOf(Stops, Quiet), (1. - FMath::SmoothStep(14000., 20000., GreatAwayM)) * (1. - FMath::SmoothStep(8000., 11000., AltM))};
+	// Up in the cloud itself a flash has no place: the whole picture only turned an even grey, however strong or weak it was. There it is heard, not seen.
+	static const bool bInside = FParse::Param(FCommandLine::Get(), TEXT("FlashInside")); // to be judged: with it
+	const double Outside = bLimited && !bInside ? 1. - Sight.Murk * FMath::SmoothStep(-500., -100., AltM - LookOf(World).BaseM) : 1.;
 	const FLook Kind = LookOf(World);
 	// Every third series under a great storm is inside its tower, which glows from it: the others are mostly hidden behind so much cloud.
 	static const bool bNoCore = FParse::Param(FCommandLine::Get(), TEXT("NoStrikesInside")); // a third of them inside the great tower, which then glows from within
@@ -1382,7 +1398,7 @@ void SpaceCloudscape::Live(UMaterialInstanceDynamic& Look, const APlanetActor& W
 			&& All.StormLook->Parent->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("FlashDeep")), Known);
 		const bool bDeep = bKnown && All.Dice.FRand() < .34f;
 		const planet::Vec3d Middle = bDeep ? Core : Drawn;
-		const int32 Count = All.Dice.RandRange(2, 5);
+		const int32 Count = bSlow ? 1 : All.Dice.RandRange(2, 5);
 		float Wait = 0.f;
 		for (int32 I = 0; I < Count; ++I)
 		{
@@ -1396,6 +1412,7 @@ void SpaceCloudscape::Live(UMaterialInstanceDynamic& Look, const APlanetActor& W
 			Bolt.Flash.Power = bLast ? 1.f : FMath::Lerp(.22f, .7f, static_cast<float>(I) / Count);
 			Bolt.Flash.Lasts = bLast ? All.Dice.FRandRange(.4f, .8f) : All.Dice.FRandRange(.12f, .34f);
 			Bolt.Flash.Beat = All.Dice.FRandRange(14.f, 34.f);
+			if (bLimited) { Bolt.Flash.Lasts = static_cast<float>(SpaceFlashLimit::Lasts(bSlow, bLast ? 2. * Bolt.Flash.Lasts : 0.)); } // (one rise and one fall, no beat)
 			Bolt.Flash.BaseM = Kind.BaseM;
 			Bolt.Flash.Seed = All.Dice.GetUnsignedInt();
 			Wait += All.Dice.FRandRange(.06f, .7f) * (I == Count - 2 ? .5f : 1.f);
@@ -1406,6 +1423,7 @@ void SpaceCloudscape::Live(UMaterialInstanceDynamic& Look, const APlanetActor& W
 	static const float AheadTurn = []() { float V = 0.f; FParse::Value(FCommandLine::Get(), TEXT("StormStrikeHeading="), V); return FMath::DegreesToRadians(90.f - V); }();
 	static const bool bNoLightning = FParse::Param(FCommandLine::Get(), TEXT("NoLightning")); // for comparison
 	All.NextBolt = bNoLightning ? 1.f : All.NextBolt - Dt;
+	if (bLimited && AltM < 60000. && !All.Coming.IsEmpty()) { All.NextBolt = FMath::Max(All.NextBolt, 1.8f); } // the stroke at the end of a series dies away first
 	if (All.NextBolt <= 0.f && Level && !Kind.bDust && All.Coming.IsEmpty() && AheadKm > 0.f)
 	{
 		Series(Near(AheadKm * 1000., AheadTurn + All.Dice.FRandRange(-.3f, .3f)));
@@ -1428,34 +1446,62 @@ void SpaceCloudscape::Live(UMaterialInstanceDynamic& Look, const APlanetActor& W
 			break;
 		}
 	}
+	// By day only: with 1 it was a pale patch. (In full sun a flash far off is hardly seen, and there it stayed behind for a second as a row of
+	// squares: only a sixteenth of the picture is new in each frame. Under a great storm it is dusk, and there it keeps its strength.)
+	static const bool bPriorDayFlash = FParse::Param(FCommandLine::Get(), TEXT("PriorDayFlash"));
+	const double Sunny = bPriorDayFlash ? 0. : FMath::SmoothStep(.05, .3, SunDotUp) * (1. - FMath::Clamp(static_cast<double>(All.AirShade), 0., 1.));
+	static const double DayFlashBy = []() { float V = 2.5f; FParse::Value(FCommandLine::Get(), TEXT("DayFlash="), V); return V; }();
+	const double DayFlash = FMath::Lerp(1., DayFlashBy, FMath::SmoothStep(-.05, .12, SunDotUp));
+	// What the material is told for a flash at its height: bright enough to show by day, without turning the night white. (Deep in the tower its
+	// light has all that cloud to get through.)
+	auto Full = [&](const FStore::FBolt& Bolt)
+	{
+		return FMath::Lerp(260., 14000., FMath::Max(FMath::SmoothStep(-.12, .12, SunDotUp), SpaceNightAir::Lift(AltM) / 128.)) * (1. - .92 * Sunny) * DayFlash
+			* (Bolt.bDeep ? FMath::Lerp(10., 30., FMath::SmoothStep(-.05, .12, SunDotUp)) : 1.);
+	};
+	auto Glow = [&](const FStore::FBolt& Bolt, const double Light)
+	{
+		// (Where the material puts it over the base of the cloud, the nearer of its two heights; from high up it stands higher and spreads wider.)
+		const double Over = FMath::Max(FMath::SmoothStep(12000., 60000., AltM), Bolt.bDeep ? 1. : 0.);
+		const double OutM = RadiusM + Kind.BaseM + FMath::Lerp(FMath::Clamp(AltM - Kind.BaseM, 2300., 3400.), FMath::Clamp(AltM - Kind.BaseM, 6200., 7000.), Over);
+		return SpaceFlashLimit::FGlow{Light, planet::length(Bolt.At * OutM - Up * (RadiusM + AltM)), Over};
+	};
 	for (int32 I = All.Coming.Num() - 1; I >= 0; --I)
 	{
 		All.Coming[I].Age += Dt;
 		if (All.Coming[I].Age < 0.f) { continue; }
+		if (bLimited)
+		{
+			// (No word from the eye yet, too soon after the last one, or another has waited longer.)
+			const float Waited = All.Coming[I].Age;
+			if (Stops < -25. || !All.Limit.May(bSlow) || All.Coming.ContainsByPredicate([Waited](const FStore::FBolt& Other) { return Other.Age > Waited; })) { continue; }
+		}
 		for (FStore::FBolt& Bolt : All.Bolts)
 		{
-			if (Bolt.Age < Bolt.Flash.Lasts && All.Coming[I].Age < .15f) { continue; } // both are lit: a moment's wait
+			if (Bolt.Age < Bolt.Flash.Lasts && (bLimited || All.Coming[I].Age < .15f)) { continue; } // both are lit: a moment's wait
 			Bolt = All.Coming[I];
 			Bolt.Age = 0.f;
+			if (bLimited)
+			{
+				// Turned down once and for all to what the picture bears, so that it keeps its soft rise and fall.
+				const SpaceFlashLimit::FGlow Peak = Glow(Bolt, Full(Bolt) * Bolt.Flash.Power);
+				Bolt.Fit = SpaceFlashLimit::Part(Peak, {}, Sight, SpaceFlashLimit::CloudMost * (bSlow ? SpaceFlashLimit::SlowPart : 1.));
+				All.Limit.Began();
+				UE_LOG(LogTemp, Display, TEXT("[Weather] flash held to %.5f of its light, %.1f km from the eye%s, eye %.2f stops, dark %.4f, murk %.2f, storm %.1f km, shown %.2f, brake %.3f, eye at %.0f m, base %.0f m"), Bolt.Fit, Peak.AwayM * .001, Bolt.bDeep ? TEXT(", deep") : TEXT(""), Stops, Sight.Base, Sight.Murk, GreatAwayM * .001, Outside, All.Limit.Brake, AltM, Kind.BaseM);
+			}
 			SpaceStorm::Begin(World, ViewCm, Bolt.At, Bolt.Flash, SunDotUp);
 			All.Coming.RemoveAt(I);
 			break;
 		}
 	}
-	// In full sun a flash far off is hardly seen, and here it stayed behind for a second as a row of squares: only a sixteenth of the picture is new
-	// in each frame. Under a great storm it is dusk, and there it keeps its strength.
-	static const bool bPriorDayFlash = FParse::Param(FCommandLine::Get(), TEXT("PriorDayFlash"));
-	const double Sunny = bPriorDayFlash ? 0. : FMath::SmoothStep(.05, .3, SunDotUp) * (1. - FMath::Clamp(static_cast<double>(All.AirShade), 0., 1.));
-	static const double DayFlashBy = []() { float V = 2.5f; FParse::Value(FCommandLine::Get(), TEXT("DayFlash="), V); return V; }(); // by day only: with 1 it was a pale patch
-	const double DayFlash = FMath::Lerp(1., DayFlashBy, FMath::SmoothStep(-.05, .12, SunDotUp));
+	double Power[2];
+	for (int32 I = 0; I < 2; ++I) { Power[I] = SpaceStorm::Light(All.Bolts[I].Flash, All.Bolts[I].Age) * Full(All.Bolts[I]) * All.Bolts[I].Fit * Outside; }
+	const double By = bLimited ? All.Limit.Tick(Glow(All.Bolts[0], Power[0]), Glow(All.Bolts[1], Power[1]), Sight, Dt, bSlow) : 1.;
 	for (int32 I = 0; I < 2; ++I)
 	{
 		FStore::FBolt& Bolt = All.Bolts[I];
-		// Bright enough to show by day, without turning the night white.
-		const double Power = SpaceStorm::Light(Bolt.Flash, Bolt.Age) * FMath::Lerp(260., 14000., FMath::Max(FMath::SmoothStep(-.12, .12, SunDotUp), SpaceNightAir::Lift(AltM) / 128.)) * (1. - .92 * Sunny) * DayFlash;
 		Bolt.Age += Dt;
-		// (Its light has all that cloud to get through.)
-		const planet::Vec3d V = Bolt.At * (Power * (Bolt.bDeep ? FMath::Lerp(10., 30., FMath::SmoothStep(-.05, .12, SunDotUp)) : 1.));
+		const planet::Vec3d V = Bolt.At * (Power[I] * By);
 		Look.SetVectorParameterValue(I == 0 ? TEXT("FlashA") : TEXT("FlashB"), FLinearColor(static_cast<float>(V.x), static_cast<float>(V.y), static_cast<float>(V.z), 0.f));
 	}
 	Look.SetVectorParameterValue(TEXT("FlashDeep"), FLinearColor(All.Bolts[0].bDeep ? 1.f : 0.f, All.Bolts[1].bDeep ? 1.f : 0.f, 0.f, 0.f));

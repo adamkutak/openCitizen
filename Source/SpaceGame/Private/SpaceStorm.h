@@ -21,6 +21,10 @@ namespace SpaceStorm
 		uint32 Seed = 1;
 		bool bGround = false;
 	};
+	/** Flashes are held to what is safe to look at (SpaceFlashLimit.h). -PriorLightning, for comparison only: the hard flicker of before. */
+	bool Limited();
+	/** The player's "Reduce flashing" (FSpaceOptions), or -ReduceFlashing. */
+	bool Slow();
 	/** How bright it is at this age, 0..1; the same for the cloud, the channel and the land. */
 	float Light(const FFlash& Flash, float Age);
 	void Begin(const APlanetActor& World, const FVector& ViewCm, const planet::Vec3d& At, const FFlash& Flash, double SunDotUp);

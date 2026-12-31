@@ -11,6 +11,7 @@ struct SPACEGAME_API FSpaceOptions
 	double LookSpeed = 1.0;   // times the ordinary turn for a move of the mouse
 	bool bInvertLook = false; // mouse forward looks down
 	int32 View = 75;          // degrees across, on foot
+	bool bReduceFlashing = false; // lightning only as a slow glow, with no flicker and no bolt
 
 	static FSpaceOptions& Get();
 	static FString LightingName(int32 Level);
