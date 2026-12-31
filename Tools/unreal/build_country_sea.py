@@ -144,9 +144,23 @@ LOOK = r"""
     // (Under a thick deck the light is grey as well as weak, and so is what comes back out of the water.)
     byDay *= lerp(1.,float3(1.,.80,.58),Gloom);
     seaAbsorb += seaScatter*(1.-byDay); seaScatter *= byDay;
+    // Lakes and rivers keep their own body, and it has to go dark as well: at dusk they shone turquoise in black country, seen from 20 km. (The deck of cloud is left out: they are approved under it.)
+    float3 freshDay = lerp(float3(.62,.34,.16),1.,smoothstep(.02,.34,sunUp))*smoothstep(-.09,.10,sunUp);
+    Absorb += Scatter*(1.-freshDay); Scatter *= freshDay;
     Scatter = lerp(Scatter,seaScatter*.01,oceanWeight);
     Absorb = lerp(Absorb,seaAbsorb*.01,oceanWeight);
     Reflectivity = lerp(Reflectivity,seaSpec,oceanWeight);
+    [branch] if (harbour > .001)
+    {
+        // In cloudy water light has been turned many times before it comes out: the same from every side, and the sun counts little more than the sky. So the engine's
+        // one shadow on the surface no longer cuts the water's body into bright and dark. (G such that its phase function gives .018 at every angle between sun and view.)
+        float3 down = refract(-V,outN,.75);
+        float turned = dot(-ResolvedView.AtmosphereLightDirection[0].xyz,down);
+        BodyPhase = lerp(BodyPhase,(turned < 0. ? -1. : 1.)*(.675-.245*abs(turned)),harbour);
+        // The engine takes the sunlight's way down to the bed along the world's Z axis. Here that is not down, and the bed shone as if no water lay on it.
+        float wayCm = max(WaterDepth,0.), missing = clamp(wayCm*saturate(dot(up,V))/.8-max(0.,wayCm*V.z),0.,4000.);
+        BedLight = lerp(1.,exp(-(Scatter+Absorb)*missing),harbour);
+    }
 }
 """
 
@@ -224,7 +238,7 @@ def sea_code():
     old = old[:old.rindex("return outN;")]
     old = once(old, "float3 outN = normalize(surface", "outN = normalize(surface").replace("Drift.", "Current.").replace("length(Drift)", "length(Current)")
     old = once(old, "float riffle = 0., riffleCrest = 0.;", "float riffle = 0., riffleCrest = 0.;\nstreamed = stream;")
-    old = ("BaseCol = 0.; Rough = .1; Opacity = 0.; Emissive = 0.; Scatter = 0.; Absorb = 0.; Reflectivity = .25;\n"
+    old = ("BodyPhase = .24; BedLight = 1.; BaseCol = 0.; Rough = .1; Opacity = 0.; Emissive = 0.; Scatter = 0.; Absorb = 0.; Reflectivity = .25;\n"
            "[branch] if (isFresh > .001 || LavaOcean > .5)\n{\n" + mark + old + "\n}\n")
     look = LOOK.replace("LOOK_TEXT", part("country_sea_look.hlsl"))
     for name in ("LaceSmp", "Smp"): look = re.sub(rf"\b{name}\b", "LaceSampler" if name == "LaceSmp" else "LeanASampler", look)
@@ -331,13 +345,14 @@ def open_sea_inputs(material, pictures, wanted, y):
 
 def build():
     """Runs the builders of the old sea with the new code and names; what they save is a new asset each."""
-    keep = {k: getattr(content, k) for k in ("SEA_CODE", "SEA_DISPLACEMENT", "ORBIT_SEA_CODE", "material_asset", "custom_node")}
+    keep = {k: getattr(content, k) for k in ("SEA_CODE", "SEA_DISPLACEMENT", "ORBIT_SEA_CODE", "material_asset", "custom_node", "connect")}
 
     def renamed(root, name, *args, **kw):
         kw["fresh"] = True
         return keep["material_asset"](root, name + "_Country", *args, **kw)
 
     pictures = loops()
+    sea_node = []
 
     def with_ice(material, code, kind, inputs, *args, **kw):
         if "Sea.P1 = P1" in code:
@@ -346,6 +361,7 @@ def build():
                 drift.set_editor_property("coordinate_index", 3)
                 inputs = list(inputs) + [("Drift", drift, "")] + open_sea_inputs(material, pictures, ["P1", "MoveA", "MoveB", "SeaTall", "SeaShare"] + WAVES[:8], 3600)
             else:
+                kw["extra_outputs"] = tuple(kw["extra_outputs"]) + (("BodyPhase", unreal.CustomMaterialOutputType.CMOT_FLOAT1), ("BedLight", unreal.CustomMaterialOutputType.CMOT_FLOAT3))
                 inputs = list(inputs) + open_sea_inputs(material, pictures, ["P1", "LeanA", "LeanB", "LeanC", "Lace", "SeaTall", "SeaShare", "SeaSwallow", "SeaCloudy",
                                                                              "SurfaceWater", "SurfaceState"] + WAVES, 5200)
         if "Ice.At(" in code:
@@ -360,12 +376,20 @@ def build():
                 content.connect(world, "", distance, "A")
                 content.connect(camera, "", distance, "B")
                 inputs.append(("Dist", distance, ""))
-        return keep["custom_node"](material, code, kind, inputs, *args, **kw)
+        node = keep["custom_node"](material, code, kind, inputs, *args, **kw)
+        if any(name == "BodyPhase" for name, _ in kw.get("extra_outputs", ())): sea_node.append(node)
+        return node
+
+    def joined(source, out, node, pin):
+        # The old sea has one constant for how its body scatters; this one says it for each pixel, and how much light reaches the bed.
+        if pin != "PhaseG": return keep["connect"](source, out, node, pin)
+        keep["connect"](sea_node[-1], "BodyPhase", node, "PhaseG")
+        return keep["connect"](sea_node[-1], "BedLight", node, "ColorScaleBehindWater")
 
     try:
         content.SEA_CODE, content.ORBIT_SEA_CODE = sea_code(), orbit_code()
         content.SEA_DISPLACEMENT = shape_code()
-        content.material_asset, content.custom_node = renamed, with_ice
+        content.material_asset, content.custom_node, content.connect = renamed, with_ice, joined
         content.build_sea()
         content.build_orbital_ocean()
     finally:

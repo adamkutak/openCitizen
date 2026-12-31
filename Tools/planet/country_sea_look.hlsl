@@ -146,3 +146,8 @@ seaScatter = Cloudy*(1.+.8*Storm)+float3(.105,.090,.058)*(stirred*stirred*(.35+.
 // Over a sheltered flat every tide lifts the silt: knee-deep water is brown there. Clear, it lay turquoise over the mud like a pool in a garden.
 float silt = Silt.x*(1.-smoothstep(.15,.55,Sea.Open))*(1.-smoothstep(1.,4.5,Sea.DepthM));
 seaAbsorb += silt*float3(.08,.30,.95); seaScatter += silt*float3(.130,.104,.066);
+// (Silt.y, -HarbourWater: the water a city's quays shut in, marked by Drift.y above 1. Clear as the sea it lay turquoise wherever the sun came down between quay and bridge, with the rock
+// lit metres below, and ultramarine in the shade. A harbour river is about Jerlov's coastal type 7C: silt, and yellow matter from the land that takes the blue first; one sees a metre
+// or two into it. The open sea and the coves stay as they are.)
+float harbour = Silt.y*saturate(Drift.y-1.)*(1.-isFresh);
+seaAbsorb += harbour*(float3(.80,.52,.85)-Swallow); seaScatter += harbour*(float3(.19,.20,.19)-Cloudy);
