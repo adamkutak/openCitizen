@@ -515,7 +515,13 @@ class Frontier:
                       if p.x*sign > 18.*s and hip[i] < .3 and (p-wrist).dot(axis) > -back and (p-wrist).length < fore+6.*s}
             if len(region) < 300 or not g.body.uv:
                 raise ValueError(f"Missing skin on {side} hand")
-            keep = {i: g.vert(g.body.points[i], g.body.skin[i]) for i in sorted(region)}
+            def under(p):
+                """The skin a sleeve covers lies two millimetres below it: just under the cloth it showed through."""
+                along = (p-wrist).dot(axis)
+                out = p-wrist-axis*along
+                k = 0. if bare else min(max((-along/s-1.4)/1.6, 0.), 1.)
+                return p-out.normalized()*(.22*s*k) if k > 0. and out.length > 1.*s else p
+            keep = {i: g.vert(under(g.body.points[i]), g.body.skin[i]) for i in sorted(region)}
             for j, poly in enumerate(g.body.faces):
                 if all(k in keep for k in poly):
                     g.hands[len(g.f)] = g.body.uv[j]
@@ -523,7 +529,8 @@ class Frontier:
             u = axis.cross(-Y).normalized()
             w = axis.cross(u)
 
-            def ring(t, a, off, tree=shirt.bvh):
+            # (Its arm is given to it by name: whoever takes both arms first and sews afterwards had both guards on the right one.)
+            def ring(t, a, off, tree=shirt.bvh, elbow=elbow, wrist=wrist, u=u, w=w):
                 c = elbow.lerp(wrist, t)
                 d = u*cos(a)+w*sin(a)
                 r = tree.ray_cast(c, d, 13.*s)[3]
@@ -547,7 +554,7 @@ class Frontier:
                     yield sign, side, ring, axis, u, w
                     continue
                 g.drum(wrist-axis*3.3*s, axis, 5.2*s, 4.62*s, 4.44*s, "Drill", cuff, u, 28)
-                g.drum(wrist-axis*1.3*s, axis, 1.2*s, 4.78*s, 4.60*s, "Trouser", cuff, u, 28)
+                g.drum(wrist-axis*1.1*s, axis, 1.2*s, 4.78*s, 4.56*s, "Trouser", cuff, u, 28)
             yield sign, side, ring, axis, u, w
 
     def tube(self, point, material, skin, nu, nv, thick, turns=True):

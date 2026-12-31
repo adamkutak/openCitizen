@@ -1000,6 +1000,12 @@ class Atelier:
                 self.plate(base+outward*2.18*s,2.28*s,10.54*s,1.17*s,"Accent",upper,outward,right,.72)
 
     def build(self):
+        self.sew()
+        from cloth_layers import spread
+        print(f"[Atelier] {self.role}: {spread(self)} points lifted off another layer", flush=True)
+        return self
+
+    def sew(self):
         self.base()
         self.cloth = len(self.p)
         self.cloth_faces = len(self.f)
