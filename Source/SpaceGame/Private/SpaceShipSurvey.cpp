@@ -4,6 +4,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "PlanetActor.h"
+#include "SpaceSlopeLanding.h"
 
 void ASpaceShip::TickLandingSurvey(const double Dt)
 {
@@ -67,6 +68,7 @@ void ASpaceShip::TickLandingSurvey(const double Dt)
 		GetAttachedActors(Attached);
 		Probe.AddIgnoredActors(Attached);
 		const bool bWetWorld = Planet->Visual().bHasWater && !Planet->IsBare();
+		static const bool bSlopes = !FParse::Param(FCommandLine::Get(), TEXT("PriorSlopeLanding"));
 		Survey = spaceflight::field::Measure([&](double X, double Y)
 		{
 			const FVector At = Centre + (Nose*X + Across*Y)*100.;
@@ -88,7 +90,7 @@ void ASpaceShip::TickLandingSurvey(const double Dt)
 				}
 			}
 			return spaceflight::field::Surface{LevelM,bWet,false};
-		});
+		}, bSlopes ? spaceflight::slope::MostDeg : 6.35, bSlopes ? spaceflight::slope::MostGrade() : .14);
 		SurveyTime = bLanded ? .72 : SpeedH > 4. ? .133 : SpeedH > .65 ? .21 : .33;
 		LastSurveyMs = (FPlatformTime::Seconds()-Start)*1000.;
 	}

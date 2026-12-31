@@ -72,7 +72,7 @@ namespace spaceflight::field
 	// The prediction and the actual hull share FitWyvernFeet. Height alone
 	// misses steep terrain, the lowered ramp lip and rocks under a nacelle.
 	template<typename Probe>
-	Survey Measure(Probe&& Read)
+	Survey Measure(Probe&& Read, const double MostDeg = 6.35, const double MostGrade = .14)
 	{
 		Survey Out;
 		std::array<double,Points> Floor{};
@@ -85,7 +85,7 @@ namespace spaceflight::field
 			if (At.Structure) { Out.Solid |= Survey::Bit(I); }
 		}
 		Out.Live = true;
-		const LandingPlane Base = FitWyvernFeet(Floor[Middle],Floor[Nose],Floor[Port],Floor[Starboard]);
+		const LandingPlane Base = FitWyvernFeet(Floor[Middle],Floor[Nose],Floor[Port],Floor[Starboard],MostGrade);
 		const double Fore = (Floor[Nose]-(Floor[Port]+Floor[Starboard])*.5)/9.65;
 		const double Right = (Floor[Starboard]-Floor[Port])/6.30;
 		Out.SlopeDeg = std::atan(std::hypot(Fore,Right))*(180./planet::kPi);
@@ -112,7 +112,7 @@ namespace spaceflight::field
 		if (BadLip) { Out.High |= Door; }
 		const bool SplitDeck = (Out.Solid&Feet) && (Out.Solid&Feet)!=Feet;
 		Out.Site = (Out.Wet&(Feet|Door|Survey::Bit(Middle))) ? Status::Water
-			: Out.SlopeDeg > 6.35 ? Status::Slope : (Out.High&~(Door|Feet)) ? Status::Rock
+			: Out.SlopeDeg > MostDeg ? Status::Slope : (Out.High&~(Door|Feet)) ? Status::Rock
 			: (Out.High&Feet) || SplitDeck ? Status::Broken : BadLip ? Status::RampGap : Status::Clear;
 		if (Out.Site == Status::Slope || SplitDeck) { Out.High |= Feet; }
 		Out.Message = Out.Site;
