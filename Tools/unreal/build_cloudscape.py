@@ -91,6 +91,11 @@ SCALARS = {
     "GlareInSky": 1., "PaleMist": 0.,
     # 1: small clouds under the ice of the great storm lie in its shade (cloudform_density.hlsl, at the end).
     "ShieldShade": 1.,
+    "WhirlForm": 0.,
+    # 1: on the rim of the globe the ice sheet is spread over two pixels in height, where it broke into dashes.
+    "RimSoft": 0.,
+    # 1: the great tower and its shelf are heaped up of heads, where they were a flat dark slab.
+    "TowerForm": 0.,
 }
 VECTORS = {"PlanetCenter": (0., 0., 0.), "PlanetCenterLow": (0., 0., 0.), "ShowerCentre": (0., 0., 0.), "FlashA": (0., 0., 0.), "FlashB": (0., 0., 0.), "FlashDeep": (0., 0., 0.), "Hero": (0., 0., 0.), "Cyclone": (0., 0., 0.),
            "CloudTint": (1., 1., 1.), "ShaftTint": (.90, .92, .94)}
@@ -383,12 +388,12 @@ def build(form):
              "CloudTopM", "IceM", "ShaftOn", "ShaftTopM", "MistTopM", "MistThick", "MapSoft", "LandShade"]
     kinds = unreal.CustomMaterialOutputType
     weather = custom_node(material, FRAME + (ASK if form else "") + "float4 Found;\n" + code["weather"] + "\nreturn Found;", kinds.CMOT_FLOAT4,
-                          inputs(frame + ["WeatherMap", "StormOverride", "ShowerCentre", "CoverScale"] + (["StrideM", "StrideRad", "ClearM", "DustOn", "Hero", "Cyclone", "LightMap", "LightMid", "LightGrid", "LightSpanM", "LightTopM"] if form else [])), -350, -600)
+                          inputs(frame + ["WeatherMap", "StormOverride", "ShowerCentre", "CoverScale"] + (["TowerForm", "DetailMap", "RimSoft", "StrideM", "StrideRad", "ClearM", "DustOn", "Hero", "Cyclone", "LightMap", "LightMid", "LightGrid", "LightSpanM", "LightTopM"] if form else [])), -350, -600)
     found = expr(material, unreal.MaterialExpressionVolumetricAdvancedMaterialInput, -600, 0)
     density = custom_node(material, FRAME + SUN + code["density"] + STILL + "\nreturn Extinction;", kinds.CMOT_FLOAT1,
                           inputs(frame + ["DetailMap", "CloudErode", "CloudEdge", "CloudThick", "CloudIce", "RainThick", "SkyFoot", "StrideM", "StrideRad",
                                           "CloudTint",
-                                          "ShaftTint", "DustOn", "ShaftFootM", "SkyWide", "FlashA", "FlashB", "FlashInSky", "GlareInSky", "PaleMist"] + (["WeatherMap", "AnvilThick", "Hero", "Cyclone", "PlainMap", "ShieldShade", "FlashDeep"] if form else [])) + [("Found", found, "ConservativeDensity as Float4")], -300, 0,
+                                          "ShaftTint", "DustOn", "ShaftFootM", "SkyWide", "FlashA", "FlashB", "FlashInSky", "GlareInSky", "PaleMist"] + (["WeatherMap", "AnvilThick", "Hero", "Cyclone", "PlainMap", "ShieldShade", "WhirlForm", "TowerForm", "RimSoft", "FlashDeep"] if form else [])) + [("Found", found, "ConservativeDensity as Float4")], -300, 0,
                           extra_outputs=[("CloudAlbedo", kinds.CMOT_FLOAT3), ("SkyOpen", kinds.CMOT_FLOAT1), ("Glow", kinds.CMOT_FLOAT3)])
     connect_property(density, "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
     connect_property(density, "CloudAlbedo", unreal.MaterialProperty.MP_BASE_COLOR)

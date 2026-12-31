@@ -50,6 +50,12 @@ if (Alt < CloudTopM && Alt > -900.)
             float3 Young = float3(length(Stand - float2(-3.6, -8.4)), length(Stand - float2(-6.2, -14.)), length(Stand - float2(-8.6, -19.)))
                 - float3(3.7, 2.9, 2.1) * sqrt(saturate(1. - Climb / float3(.74, .50, .30))) + 30. * max(0., Climb - float3(.74, .50, .30));
             TrunkKm = min(TrunkKm, min(Young.x, min(Young.y, Young.z)));
+            // The outline is made of heads as well: drawn by the slow noise alone it was smooth like a hill.
+            if (TowerForm > 0. && abs(TrunkKm) < 9.)
+            {
+                float4 Knobs = SKY_VOLUME(DetailMap, Air * (Rad / 13000.) + .27, 1.), Small = SKY_VOLUME(DetailMap, Air * (Rad / 4700.) + .61, 1.);
+                TrunkKm -= TowerForm * smoothstep(.0, .12, Climb) * ((Knobs.b - .30) * 3.4 + (Small.b - .30) * 1.7);
+            }
             float Round = AwayKm + (Warp.r - .5) * 9. + (Warp.g - .5) * 5.;
             Great.x = HeroK * smoothstep(2.7, -2.7, TrunkKm + (Warp.r - .5) * 6. + (Warp.g - .5) * 4.);
             Great.y = HeroK * smoothstep(1., 5., TrunkKm + (Warp.r - .5) * 6. + (Warp.g - .5) * 4.) * smoothstep(70., 34., Round);
@@ -73,7 +79,7 @@ if (Alt < CloudTopM && Alt > -900.)
     Grand = max(Grand, max(step(.5, DustOn), smoothstep(16000., 48000., length(EyeM) - SeaM)));
     // Air sinks round a great storm: the heaps there are few and low, but for the line that feeds it.
     float Feeds = smoothstep(9., 3., abs(GreatKm.x * .88 - GreatKm.y * .47)) * smoothstep(5., -7., GreatKm.x * .47 + GreatKm.y * .88);
-    Map = lerp(Map, float4(Map.r * lerp(.45, .9, Feeds), min(Map.g, lerp(.22, .5, Feeds)), Map.b, 0.), Great.y);
+    Map = lerp(Map, float4(Map.r * lerp(lerp(.45, .15, TowerForm * smoothstep(25., 14., length(GreatKm))), .9, Feeds), min(Map.g, lerp(.22, .5, Feeds)), Map.b, 0.), Great.y);
     Map.a = max(Map.a * (1. - Great.x), Great.z);
     Map = lerp(Map, float4(.95, .97, Map.b, Map.a), Great.x);
     // At the foot of a hurricane's eye lies a broken swirl of low cloud.
@@ -109,7 +115,9 @@ if (Alt < CloudTopM && Alt > -900.)
         LiftR = SKY_VOLUME(ShapeMap, Air.yzx * Rad / 41300. + .37, clamp(log2(SeeAll / 322.), 0., 5.)).r;
     if (abs(Alt - IceM) < 1150.)
     {
-        IceOffM = max(abs(Alt - IceM - (LiftR - .5) * 900.) - 420., Map.b > .08 ? -1.e6 : 700.);
+        // (On the edge of the globe the sheet fills the height of a pixel: cloud_density.)
+        float RimIceM = 730. * RimSoft * smoothstep(.30, .08, abs(dot(Up, (PlaceM - EyeM) / max(FarM, 1.)))) * smoothstep(150000., 450000., FarM) * smoothstep(16000., 48000., length(EyeM) - SeaM);
+        IceOffM = max(abs(Alt - IceM - (LiftR - .5) * 900.) - 420. - RimIceM, Map.b > .08 ? -1.e6 : 700.);
         Ice = step(IceOffM, 2.);
     }
     // Where towers stand their ice spreads out under the warm air above: far beyond them, and further on the lee side.
@@ -138,7 +146,7 @@ if (Alt < CloudTopM && Alt > -900.)
         // The widest the wedge can be in cloud_density.hlsl. The whole band under the storm taken for cloud was a third of the work, and empty.
         float ArmLess = 1. - smoothstep(0., .85, Shelf.x);
         ShelfOffM = max(CloudBaseM - 930. * smoothstep(4.5, 11., Shelf.y) + 1700. * ArmLess - 400. - Alt,
-            (Shelf.y + 2.6 * ArmLess + 2.3 * saturate((Alt - (CloudBaseM - 950.)) / 1700.) - 13.35) * 700.);
+            (Shelf.y + 2.6 * ArmLess + 2.3 * saturate((Alt - (CloudBaseM - 950.)) / 1700.) - 13.35 - .6 * TowerForm) * 700.);
         Under = max(Under * step(CloudBaseM - 460., Alt), step(ShelfOffM, 0.));
     }
     float Shaft = ShaftOn * step(Alt, ShaftTopM) * step(.02, Map.a);
