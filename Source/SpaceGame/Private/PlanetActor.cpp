@@ -1955,6 +1955,45 @@ namespace
 				const planet::NodeBounds Box = planet::nodeBounds(Node);
 				for (int32 J = 0; J <= Wide; ++J) { for (int32 I = 0; I <= Wide; ++I) { Open.Add(Terrain.openWaterAt(planet::faceUvToDirection(Node.face, Box.u0 + Box.size * I / Wide, Box.v0 + Box.size * J / Wide))); } }
 			}
+			// How far the quays of a city shut the water in, asked of the land as it stands with the city: 1 in its river, 0 on the open front and in coves
+			// between natural rock. It goes on top of Closed (which is 1 all round the city), where a sea material that does not know it reads 1 as before.
+			TArray<double> Quays;
+			int32 QuayWide = 0;
+			static const bool bHarbour = !FParse::Param(FCommandLine::Get(), TEXT("PriorHarbourWater"));
+			if (const double EdgeM = planet::nodeEdgeLengthM(Node, Radius); bHarbour && !Open.IsEmpty() && EdgeM < 12000.)
+			{
+				const planet::TerrainModel::Site* City = nullptr;
+				for (const planet::TerrainModel::Site& Site : Terrain.sites()) { if (Site.terraceField.gridW > 0 && planet::length(Site.dir - planet::nodeCenterDirection(Node)) * Radius < Site.radiusM + 1500. + EdgeM) { City = &Site; } }
+				const planet::NodeBounds Box = planet::nodeBounds(Node);
+				QuayWide = City ? FMath::Clamp(FMath::CeilToInt(EdgeM / 150.), 8, 48) : 0;
+				for (int32 K = 0; City && K < (QuayWide + 1) * (QuayWide + 1); ++K)
+				{
+					const planet::Vec3d At = planet::faceUvToDirection(Node.face, Box.u0 + Box.size * (K % (QuayWide + 1)) / QuayWide, Box.v0 + Box.size * (K / (QuayWide + 1)) / QuayWide);
+					const planet::Vec3d East = planet::normalized(planet::cross(FMath::Abs(At.z) < .98 ? planet::Vec3d(0., 0., 1.) : planet::Vec3d(1., 0., 0.), At)), North = planet::cross(At, East);
+					double Sum = 0.;
+					int32 Met = 0, Built = 0;
+					for (int32 Way = 0; Way < 16 && Sum < .28 * 16.; ++Way) // (every fifth way round, so that open sea is known after a few)
+					{
+						const double Turn = UE_DOUBLE_TWO_PI * (Way * 5 % 16) / 16., Rim = 800.;
+						double Seen = 0.;
+						for (const double Far : {60., 130., 220., 330., 460., 620., Rim})
+						{
+							const planet::Vec3d Hit = planet::normalized(At + (East * FMath::Cos(Turn) + North * FMath::Sin(Turn)) * (Far / Radius));
+							if (Terrain.heightAt(Hit, 30.) > .5)
+							{
+								const planet::Vec3d Off = Hit - City->dir;
+								double Floor = 0., Share = 0.;
+								++Met;
+								Built += planet::TerrainModel::sampleTerraceFieldAt(City->terraceField, planet::dot(Off, City->east) * Radius, planet::dot(Off, City->north) * Radius, Floor, Share) && Share > .5;
+								break;
+							}
+							Seen = Far;
+						}
+						Sum += Seen / Rim;
+					}
+					Quays.Add((1. - FMath::SmoothStep(.14, .28, Sum / 16.)) * FMath::SmoothStep(.5, .8, double(Built) / FMath::Max(Met, 1)));
+				}
+			}
 			for (int32 V = 0; V < SurfaceVertices; ++V)
 			{
 				const planet::Vec3d Dir = planet::normalized(Mesh.origin + planet::toDouble(Mesh.positions[V]));
@@ -2003,6 +2042,13 @@ namespace
 						const double X = FMath::Min(Wide * double(V % PerSide) / (PerSide - 1), Wide - 1e-6), Y = FMath::Min(Wide * double(V / PerSide) / (PerSide - 1), Wide - 1e-6);
 						const int32 I = static_cast<int32>(X), J = static_cast<int32>(Y); const double* At = &Open[J * (Wide + 1) + I];
 						Closed = 1. - FMath::BiLerp(At[0], At[1], At[Wide + 1], At[Wide + 2], X - I, Y - J);
+						if (!Quays.IsEmpty())
+						{
+							const double U = X * QuayWide / Wide, W = Y * QuayWide / Wide;
+							const int32 A = FMath::Min(static_cast<int32>(U), QuayWide - 1), B = FMath::Min(static_cast<int32>(W), QuayWide - 1);
+							const double* Q = &Quays[B * (QuayWide + 1) + A];
+							Closed += FMath::SmoothStep(.9, 1., Closed) * FMath::BiLerp(Q[0], Q[1], Q[QuayWide + 1], Q[QuayWide + 2], U - A, W - B);
+						}
 					}
 					Patch.CurrentMps[V] = FVector2D(FMath::Clamp(Felt, -60., 500.), Closed);
 				}
@@ -4728,7 +4774,8 @@ void APlanetActor::MakeSea(const FPlanetVisualConfig& InVisual)
 		static const float SteepDepth = FParse::Param(FCommandLine::Get(), TEXT("SteepShoreDepth")) ? 1.f : 0.f; // (the depth over steep ground from the coarse byte; off until its pair)
 		SeaDynamicMaterial->SetVectorParameterValue(TEXT("SeaCloudy"), bClear ? FLinearColor(.0055f, .0080f, .0115f, SteepDepth) : FLinearColor(.008f, .0105f, .0150f, SteepDepth));
 		static const float Silt = FParse::Param(FCommandLine::Get(), TEXT("TrueShores")) ? 1.f : 0.f; // (the brown water of a tidal flat)
-		SeaDynamicMaterial->SetVectorParameterValue(TEXT("SeaWaveSilt"), FLinearColor(Silt, 0.f, 0.f));
+		const float Harbour = !bClear && !FParse::Param(FCommandLine::Get(), TEXT("PriorHarbourWater")) ? 1.f : 0.f; // (the water between a city's quays: silty, see country_sea_look.hlsl; -PriorHarbourWater: as clear as the sea)
+		SeaDynamicMaterial->SetVectorParameterValue(TEXT("SeaWaveSilt"), FLinearColor(Silt, Harbour, 0.f));
 		LastSeaOrbitBlend = -1.0f;
 		bUseOrbitSea = false;
 	}
