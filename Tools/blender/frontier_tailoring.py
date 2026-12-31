@@ -1574,17 +1574,26 @@ class Frontier:
         broad = lambda v: curve(v, (low, .92), (-.05, .98), (.02, 1.46), (.20, 1.42), (.44, 1.16), (.70, .76), (.985, .76))
         close = lambda v, u: .28*smooth(abs(2.*u-1.), .72, 1.)*smooth(v, .0, .06)      # (its edges lie against the shirt)
         hang = lambda v: .5*smooth(-v, .02, .5)      # (close to the thighs, or it floats over the lap of someone seated)
+
+        def falls(v, a, back):
+            """A heavy narrow panel hangs plain from the shoulders: a little loose over the sash, gathered in short creases just above it. The folds of a
+            shirt pressed a breastbone and ribs into it. Below the sash it swings like any skirt."""
+            free = smooth(v, -.10, .06)
+            loose = .34*exp(-((v-.16)/.05)**2)
+            gather = (.42*sin(11.*a+1.7*sin(3.*a+self.seed)+3.*v)+.20*sin(19.*a-5.*v+self.seed))*smooth(v, .09, .15)*(1.-smooth(v, .17, .46))
+            sway = .34*sin(5.2*(a-back)+1.9*v+self.seed+back)*smooth(v, .22, .55)*(1.-smooth(v, .74, .92))
+            return (1.-free)*self.folds(v, a, 1.2, back)+free*(self.folds(v, a, .16, back)+loose+gather+sway)
         for back in (0., pi):
             def panel(u, q, back=back):
                 v = low+(.975-low)*q
                 a = back+broad(v)*(2.*u-1.)
-                return hull.at(v, a, 1.35+self.folds(v, a, 1.2, back)+hang(v)-close(v, u))
+                return hull.at(v, a, 1.35+falls(v, a, back)+hang(v)-close(v, u))
             self.sheet(panel, "Second", nu=36, nv=64, thick=.6, trim=("Second", .14, "lbr"))
             for k in (-1., 1.):
                 def line(q, k=k, back=back):
                     v = low+.02+(.60-low)*q
                     a = back+k*(broad(v)-.10)
-                    return hull.at(v, a, 1.47+self.folds(v, a, 1.2, back)+hang(v)-close(v, 1.-.05/broad(v)))
+                    return hull.at(v, a, 1.47+falls(v, a, back)+hang(v)-close(v, 1.-.05/broad(v)))
                 self.seam(line, "Accent", .09)
 
         def laid(q, v):
