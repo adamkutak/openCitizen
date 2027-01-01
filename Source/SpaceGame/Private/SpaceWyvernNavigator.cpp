@@ -297,7 +297,7 @@ void FSpaceWyvernNavigator::Tick(double Dt,const FVector& EyeCm)
 	// only when a viewer can actually see the screen or is beside it.
 	const auto* Controller=Craft->GetWorld()->GetFirstPlayerController();
 	const FVector Viewer=Controller && Controller->PlayerCameraManager && Controller->GetViewTarget()!=Craft.Get()
-		? Controller->PlayerCameraManager->GetCameraLocation() : EyeCm;
+		? Craft->RidingLens(Controller->PlayerCameraManager->GetCameraLocation()) : EyeCm;
 	const FVector Relative=Viewer-Reader->GetComponentLocation();
 	// Fade out through the hatch or the stow cycle. The extra source
 	// never casts a shadow or contributes to canopy translucency.

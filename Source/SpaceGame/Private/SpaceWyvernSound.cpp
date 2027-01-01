@@ -253,10 +253,11 @@ struct FSpaceWyvernSound
 	{
 		const bool bPilot = Ship.HasPilot() && Player.GetViewTarget() == &Ship;
 		const APlayerCameraManager* Camera = Player.PlayerCameraManager;
-		const FVector Ear = bPilot ? Ship.FromShipM(Ship.CockpitEyeLocalM()) : Camera->GetCameraLocation();
+		const FVector Riding = Ship.RidingLens(Camera->GetCameraLocation());
+		const bool bInside = !bPilot && Ship.IsInCabin(Riding);
+		const FVector Ear = bPilot ? Ship.FromShipM(Ship.CockpitEyeLocalM()) : bInside ? Riding : Camera->GetCameraLocation();
 		const FVector Right = Camera->GetCameraRotation().Quaternion().GetRightVector();
 		const FVector DriveCm = Ship.FromShipM(FVector(-4.3,0.,1.08));
-		const bool bInside = !bPilot && Ship.IsInCabin(Ear);
 		const APawn* Pawn = Player.GetPawn();
 		const FVector Velocity = bPilot || bInside ? Ship.Velocity() : Pawn ? Pawn->GetVelocity() : FVector::ZeroVector;
 		const auto& State = Ship.Handling();

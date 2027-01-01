@@ -338,7 +338,7 @@ void FSpaceWyvernAero::Condense(const ASpaceShip& Ship)
 			const auto Eye = Camera->GetCameraLocation();
 			bDraw = FVector::DistSquared(Eye,Ship.GetActorLocation())<FMath::Square(22800.)
 				&& !(PC->GetViewTarget()==&Ship && Ship.ShipViewBlendAlpha()<.32f)
-				&& !Ship.IsInCabin(Eye);
+				&& !Ship.IsInCabin(Ship.RidingLens(Eye));
 		}
 		else { bDraw = false; }
 	}
