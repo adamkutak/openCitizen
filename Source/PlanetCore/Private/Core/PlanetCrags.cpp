@@ -847,15 +847,22 @@ void scatterFieldRocks(const TerrainModel& terrain, const NodeId& node, FieldSiz
                 const Landform form = terrain.landformAt(plot.up, 2.0);
                 washed = std::max(form.cut, 0.30 * form.brook) * smoothstep(0.30, 0.62, 0.5 + 0.9 * gradientNoise3(p * (1.0 / 41.0), seed + 23u));
             }
-            const double many[3] = {0.12 * heart + 0.30 * broke + 0.05 * gully + 0.10 * plain + 0.10 * reef, 1.6 * heart + 2.0 * broke + 1.1 * gully + 0.6 * plain + 0.7 * group + 3.2 * reef + 0.7 * washed,
-                                    6.0 * broke + 4.5 * gully + 1.8 * plain + 6.5 * group + 4.5 * reef + 6.0 * washed};
+            // A headland's shore is boulders, half of them in the water; the bays between keep their sand.
+            double shore = 0.0;
+            if (!desert && terrain.nature()->sea && terrain.nature()->shoreRocks > 0.0 && plot.h > -2.6 && plot.h < 6.5) {
+                const double stretch = smoothstep(0.02, 0.36, gradientNoise3(p * (1.0 / 780.0), seed + 41u) + 0.4 * gradientNoise3(p * (1.0 / 210.0), seed + 42u) + 0.9 * smoothstep(0.08, 0.34, plot.tilt) - 0.12);
+                const double company = smoothstep(0.46, 0.80, 0.5 + 1.0 * gradientNoise3(p * (1.0 / 27.0), seed + 43u) + 0.6 * gradientNoise3(p * (1.0 / 92.0), seed + 44u));
+                shore = terrain.nature()->shoreRocks * stretch * (0.12 + 0.88 * company) * smoothstep(-2.6, -0.9, plot.h) * (1.0 - smoothstep(2.0, 6.5, plot.h));
+            }
+            const double many[3] = {0.14 * shore + 0.12 * heart + 0.30 * broke + 0.05 * gully + 0.10 * plain + 0.10 * reef, 1.7 * shore + 1.6 * heart + 2.0 * broke + 1.1 * gully + 0.6 * plain + 0.7 * group + 3.2 * reef + 0.7 * washed,
+                                    7.5 * shore + 6.0 * broke + 4.5 * gully + 1.8 * plain + 6.5 * group + 4.5 * reef + 6.0 * washed};
             const bool ledge = size == FieldSize::Great && bed.strength > 0.0 && !(desert && terrain.nature()->rockWalls > 0.0 && plot.tilt > 0.6); // (there the wall has slabs in its own beds: setIntoWall)
             if (!ledge && luck >= many[kind] && many[kind] < 1.0) { continue; }
 
             // Only now the dear questions: the ground's own share of rock, water, and the older places.
             if (terrain.wildAt(plot.up) < 1.0) { continue; }
             const TerrainSample here = terrain.sampleAt(plot.up, 3.0);
-            if (here.waterHeightM > here.heightM + 0.6) { continue; }
+            if (here.waterHeightM > here.heightM + (shore > 0.0 ? (size == FieldSize::Small ? 0.8 : 2.4) : 0.6)) { continue; }
             const SurfaceColour ground = surfaceColourAt(terrain, plot.up, here, std::atan(plot.tilt) / kDeg, 6.0);
             const double stony = saturate(ground.rock + 0.8 * ground.stones), dune = ground.sand;
             Vec3d uphill = (at(i + 1.0, j + 0.5) - at(i, j + 0.5)) * du + (at(i + 0.5, j + 1.0) - at(i + 0.5, j)) * dv;
@@ -918,8 +925,8 @@ void scatterFieldRocks(const TerrainModel& terrain, const NodeId& node, FieldSiz
 
             // On a living plain a stone is a rare thing, brought by ice or a flood; where the ground is all soil and leaves hardly one lies.
             const bool soil = !desert && terrain.nature()->soilHidesStones > 0.0;
-            const double here0 = std::max(washed > 0.0 ? 0.9 : 0.0, soil ? lerpd(0.035, 1.25, smoothstep(0.02, 0.45, stony + 0.35 * steep)) : lerpd(0.25, 1.25, stony));
-            const double wanted = many[kind] * here0 * (1.0 - 0.95 * dune) * (1.0 - (soil ? 0.7 : 0.5) * ground.canopy);
+            const double here0 = std::max(washed > 0.0 || shore > 0.15 ? 0.9 : 0.0, soil ? lerpd(0.035, 1.25, smoothstep(0.02, 0.45, stony + 0.35 * steep)) : lerpd(0.25, 1.25, stony));
+            const double wanted = many[kind] * here0 * (1.0 - 0.95 * dune * (1.0 - saturate(1.5 * shore))) * (1.0 - (soil ? 0.7 : 0.5) * ground.canopy);
             const int count = static_cast<int>(wanted) + (luck < wanted - std::floor(wanted) ? 1 : 0);
             for (int k = 0; k < count; ++k) {
                 const bool row = reef > 0.35;

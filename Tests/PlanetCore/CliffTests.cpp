@@ -24,7 +24,7 @@ std::shared_ptr<const NatureMap> steepMap(NatureParams p) {
     const int n = 128; p.cells = n; std::vector<float> height(static_cast<size_t>(6 * n * n)); std::vector<uint8_t> marks(height.size() * 7, 0); std::vector<RiverReach> none;
     for (size_t k = 0; k < height.size(); ++k) { const int f = static_cast<int>(k / static_cast<size_t>(n * n)), j = static_cast<int>(k / static_cast<size_t>(n)) % n, i = static_cast<int>(k) % n;
         height[k] = static_cast<float>(1500.0 + 2600.0 * gradientNoise3(NatureMap::cellDirection(n, f, i + 0.5, j + 0.5) * 14.0, 5u)); }
-    const char* path = "Intermediate/Standalone/cliff_test.pnat"; CHECK(NatureMap::save(path, p, height, marks, n, none)); auto map = std::make_shared<NatureMap>(); CHECK(map->load(path)); std::remove(path); return map;
+    const std::string kept = ownFile("cliff_test"); const char* path = kept.c_str(); CHECK(NatureMap::save(path, p, height, marks, n, none)); auto map = std::make_shared<NatureMap>(); CHECK(map->load(path)); std::remove(path); return map;
 }
 CliffSkin skinOf(const TerrainModel& t, const NodeId& n, ChunkMesh& m, std::vector<float>* from = nullptr) { buildChunkMesh(t, n, strataLandscape(t, n), m); CliffSkin s; buildCliffSkin(t, n, m, s, from); return s; }
 
@@ -97,7 +97,7 @@ TEST(a_river_is_wet_on_every_tile) {
         for (int i = 0; i < 3; ++i) { reach.a[i] = static_cast<float>(from[i]); reach.b[i] = static_cast<float>(to[i]); }
         reach.waterA = reach.waterB = 52.0f; reach.halfWidthA = halfAt(k); reach.halfWidthB = halfAt(k + 1); reaches.push_back(reach);
     }
-    const char* path = "Intermediate/Standalone/river_test.pnat"; CHECK(NatureMap::save(path, p, height, marks, n, reaches)); auto map = std::make_shared<NatureMap>(); CHECK(map->load(path)); std::remove(path);
+    const std::string kept = ownFile("river_test"); const char* path = kept.c_str(); CHECK(NatureMap::save(path, p, height, marks, n, reaches)); auto map = std::make_shared<NatureMap>(); CHECK(map->load(path)); std::remove(path);
     TerrainModel t(makeEarthlikeParams(p.radiusM, p.seed)); t.setNature(map, p); int asked = 0, dry = 0, meshes = 0, pictures = 0, crossed = 0, dams = 0;
     for (int k = 20; k < kReaches - 4; k += 5) {
         // (The land bends its rivers kilometres away from their line: across it to where the water is nearest, then down to its middle.)

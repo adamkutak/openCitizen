@@ -350,7 +350,35 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
             }
         }
     }
-    double slope = length(m.uphill);
+    Landform form;
+    double flanked = 0.0, calmSlope = 0.0, atCrest = 1.0, cragged = 0.0, tame = 0.0;
+    const double kRibs = n.flanks; static constexpr double kSmall = 1.25, kFrom = 0.068, kTo = 0.092; // (lower hills than that have their own fine valleys, and lost by it)
+    if (kRibs > 0.0 && minWavelengthM < 900.0) {
+        double nearby = 0.0;
+        Nature->map->ruggedAt(bent, 3000.0, 6000.0, nearby, land.within6);
+        flanked = kRibs * asWasAt(n, unitDir) * smoothstep(kFrom, kTo, land.within6) * (1.0 - smoothstep(0.42, 0.62, m.flow)) * (1.0 - smoothstep(0.40, 0.80, m.alluvium)) * (1.0 - smoothstep(3.0, 20.0, m.sandM))
+                * (sea ? smoothstep(12.0, 70.0, m.heightM) : 1.0) * terrainOctaveWeight(400.0, minWavelengthM);
+        if (flanked > 0.0) { flanked *= faceEdgeFade(n, bent) * (1.0 - lavaRegionOf(n, unitDir)) * Nature->map->clearOfLakes(bent); } // (the dear ones last)
+        land.sheer = sheerAt(*Nature->map, bent, nearby, land.within6); flanked *= 1.0 - land.sheer;
+        if (flanked > 0.0) {
+            const double rise = flankRise(nearby, Nature->map->formAt(bent, 3000.0).uphill), small = terrainOctaveWeight(150.0, minWavelengthM) * lerpd(0.45, 0.70, 1.0 - smoothstep(0.28, 0.42, rise)); tame = 1.0 - smoothstep(0.20, 0.27, rise); // (low hills need their third order to be more than domes; on high flanks it only bares rock)
+            Lie broad; Vec3d up;
+            double lie = flankedAt(*Nature->map, n, bent, 2, rise, &broad); up = broad.up; double foot = broad.foot;
+            if (small > 0.0) { Lie finer; const double ribs = flankedAt(*Nature->map, n, bent, 3, std::min(0.60, kSmall * rise), &finer); lie = lerpd(lie, ribs, small); up = up * (1.0 - small) + finer.up * small; foot = lerpd(foot, std::min(foot, finer.foot), small); broad.crest = lerpd(broad.crest, finer.crest, small); }
+            lie += broad.crag; cragged = smoothstep(3.0, 12.0, broad.crag); // (rock that stands is broken along its joints)
+            // (The rivers are beds as well, and the net of the side valleys knows nothing of the small ones: a flank stood two hundred metres over a brook, and the brook's own cut was a chasm.)
+            const double bluff = bluffAt(n, unitDir);
+            double off = 0.0; const double most = Nature->rivers->riseFrom(bent, std::max(0.30, 1.25 * rise), 85.0 * bluff * smoothstep(0.12, 0.40, rise), off, lie + 30.0), over = lie - most;
+            if (over > -30.0) { cragged = std::max(cragged, smoothstep(0.25, 0.75, bluff) * smoothstep(0.16, 0.34, rise) * smoothstep(-20.0, 5.0, over) * (1.0 - smoothstep(140.0, 260.0, off))); const double low = std::min(lie, most), round = 6.0; lie = low - round * std::log(1.0 + std::exp(-std::fabs(over) / round)); foot = std::min(foot, lerpd(1.0, smoothstep(0.0, 180.0, off), smoothstep(-30.0, 0.0, over))); }
+            h = lerpd(h, lie, flanked);
+            m.uphill = m.uphill * (1.0 - flanked) + up * flanked;
+            edge.sure *= 1.0 - flanked;
+            // (What asks how steep the land is - broken rock, gullies, scree - must not hear of it from one stride to the next: each stood as a step along the foot of every flank.)
+            calmSlope = rise * foot; atCrest = lerpd(1.0, broad.crest, flanked);
+            form.flanked = flanked;
+        }
+    }
+    double slope = lerpd(length(m.uphill), calmSlope, flanked);
     const double above = sea ? h : h - Nature->map->lowestM();
     const double dry = sea ? smoothstep(0.5, 45.0, h) : 1.0;
     const double bed = smoothstep(0.42, 0.72, m.flow);           // floors of real valleys
@@ -363,6 +391,7 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
     const double steepShare = smoothstep(0.03, 0.22, slope) * dry * (1.0 - sanded) * (1.0 - 0.6 * m.alluvium);
     if (steepShare > 0.0) {
         double wavelength = n.gullyWavelengthM;
+        static constexpr double kLess = 0.0, kFine = 0.0, kTame = 0.6; // (gullies run down gentle hills as before; on steep ones they only bare rock)
         for (int i = 0; i < 5; ++i) {
             const double weight = terrainOctaveWeight(wavelength * 0.22, minWavelengthM);
             const double plain = evenGullies && weight < 1.0 ? std::max(weight, terrainOctaveWeight(wavelength * 0.80, minWavelengthM)) : weight; // (as waves without their sharp ribs)
@@ -385,7 +414,7 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
             // (The gullies of the two sides do not meet: each size of them runs out before the edge.)
             const double ends = 1.0 - edge.sure * (1.0 - smoothstep(0.0, 0.30 * wavelength, edge.offM));
             const double amplitude = n.gullyDepth * wavelength * std::min(0.9, steepness) * weight * steepShare * ends;
-            carved += amplitude * (pinched - agreement);
+            carved += lerpd(1.0, lerpd(i < 2 ? kLess : kFine, kTame, tame), flanked * (1.0 - cragged)) * amplitude * (pinched - agreement);
             if (plain > weight) {
                 const double more = n.gullyDepth * wavelength * std::min(0.9, steepness) * (plain - weight) * steepShare * ends;
                 carved += more * (0.91 * g.value - 0.183 - agreement);
@@ -395,7 +424,7 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
             if (i < 3) { crest = std::max(crest, weight * smoothstep(0.35, 0.95, pinched) * steepShare); }
             wavelength *= 0.5;
         }
-        h += carved;
+        h += carved * atCrest;
 
         // Crags: broken rock, each size sharp at its ribs, thickest along the crests.
         const double broken = worth(steepShare * smoothstep(0.16, 0.55, slope) * (0.55 + 0.45 * crest));
@@ -413,20 +442,20 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
         }
     }
 
-    Landform form;
+    form.calmSlope = slope;
     const double formed = landformsAt(unitDir, m, minWavelengthM, form);
     h += formed;
     // Sand lies in a crater, a few times deeper than around it. It used to be laid at the map's height, and filled one of 500 m to the brim: open only where a lava
     // field had cleared the sand away, and there its edge stood as a wall of that height.
     const double bedM = n.gorgeLedges > 0.0 ? m.heightM + std::min(0.0, formed + 12.0 + 2.5 * m.sandM) : m.heightM;
     m.sandM *= 1.0 - form.aside; // (young rock, not yet drowned)
-    m.hard *= 1.0 - std::max({form.lava, form.cone, form.aside}); // (over the whole apron: the beds' steps ended at the flow's own edge, a cut of twenty metres)
+    m.hard = std::max(m.hard * (1.0 - std::max({form.lava, form.cone, form.aside})), form.mesa); // (over the whole apron: the beds' steps ended at the flow's own edge, a cut of twenty metres)
 
     // Down to a stride: broken blocks where rock stands bare and steep, smooth whalebacks in some regions, ribs in thin soil.
     if (terrainOctaveWeight(9.0, minWavelengthM) > 0.0 && bare * dry > 0.05) {
         const double ribs = gradientNoise3(unitDir * (r / 38.0), n.seed + 24510u);
         const double rocky = worth(bare * dry * smoothstep(0.16, 0.36, slope) * smoothstep(0.44, 0.86, length(uphill) + 0.42 * ribs)
-                           * lerpd(0.30, 1.0, smoothstep(-0.30, 0.10, gradientNoise3(unitDir * (r / 2600.0), n.seed + 24520u))));
+                           * lerpd(0.30, 1.0, smoothstep(-0.30, 0.10, gradientNoise3(unitDir * (r / 2600.0), n.seed + 24520u)))) * (1.0 - flanked * (1.0 - cragged));
         if (rocky > 0.0) {
             h = jointedRockAt(n, unitDir, minWavelengthM, rocky, h);
         }
@@ -447,21 +476,21 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
         double broad = 0.0;
         rock = p.stampBank->evaluateAt(unitDir, r, p.seed, minWavelengthM, c, p.stampParams, 900.0, &broad);
         const double fine = rock.deltaHeightM - broad;
-        h += 60.0 * std::tanh(fine / 60.0) * outcrop * 0.8;
+        h += 60.0 * std::tanh(fine / 60.0) * outcrop * 0.8 * (1.0 - 0.9 * flanked * (1.0 - cragged));
     }
 
     // Lowlands roll; their floors stay flat where rivers have laid them down.
     const double plain = (1.0 - smoothstep(0.05, 0.25, slope)) * dry;
     if (plain > 0.0 && n.rollM > 0.0) {
-        const double lie = (1.0 - bed) * (1.0 - 0.65 * m.alluvium) * (1.0 - sanded);
+        const double lie = (1.0 - flanked) * (1.0 - bed) * (1.0 - 0.65 * m.alluvium) * (1.0 - sanded);
         h += plain * lie * n.rollM * fbmOnSphere(unitDir, r, 2300.0, 4, n.seed + 24300u, minWavelengthM);
     }
-    if (m.hard > 0.0) { h = benches(n, unitDir, h, m.hard * (1.0 - sanded) * (1.0 - 0.7 * bed) * (1.0 - n.strataLowOnly * smoothstep(0.05, 0.12, m.rugged)), slope, minWavelengthM); }
+    if (m.hard > 0.0) { h = benches(n, unitDir, h, m.hard * (1.0 - flanked * (1.0 - cragged)) * (1.0 - sanded) * (1.0 - 0.7 * bed) * (1.0 - n.strataLowOnly * smoothstep(0.05, 0.12, m.rugged)), slope, minWavelengthM); }
 
     // The great canyons go down from there. Their floor is as level as the country is on the whole.
     if (const double region = canyonRegion(unitDir, m); region > 0.0) {
         if (const double deep = chasmAt(n, unitDir, region, minWavelengthM, form); deep > 0.0) {
-            const double broad = Nature->map->at(bent, std::max(minWavelengthM, 12000.0)).heightM;
+            const double broad = Nature->map->formAt(bent, std::max(minWavelengthM, 12000.0)).heightM;
             h = lerpd(h, broad + 0.25 * (h - broad), region * deep) - region * deep * n.canyonM;
             m.alluvium = std::max(m.alluvium, form.floor);
         }
@@ -505,7 +534,7 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
     if (sea) {
         double headland = h < 400.0 ? coastalCliffMask(p, unitDir, 0.0, minWavelengthM) : 0.0;
         // Only by the sea: seen over some twenty kilometres the coast lies low, and low country far inland does not.
-        if (headland > 0.0 && h > 0.0) { headland *= (1.0 - smoothstep(180.0, 400.0, h)) * (1.0 - smoothstep(2.0, 18.0, Nature->map->at(bent, std::max(minWavelengthM, 24000.0)).heightM)); }
+        if (headland > 0.0 && h > 0.0) { headland *= (1.0 - smoothstep(180.0, 400.0, h)) * (1.0 - smoothstep(2.0, 18.0, Nature->map->formAt(bent, std::max(minWavelengthM, 24000.0)).heightM)); }
         // Pillars left standing in the shallows where a headland has been cut back.
         if (n.stacks > 0.0 && h < 0.0 && h > -8.0 && headland > 0.35 && terrainOctaveWeight(24.0, minWavelengthM) > 0.0) {
             const double off = smoothstep(0.35, 0.60, headland) * smoothstep(-8.0, -5.0, h) * smoothstep(0.0, -1.0, h) * smoothstep(0.02, 0.14, gradientNoise3(unitDir * (r / 1500.0), n.seed + 27530u)) * terrainOctaveWeight(24.0, minWavelengthM);
@@ -550,11 +579,12 @@ TerrainModel::Land TerrainModel::wildLandAt(const Vec3d& unitDir, double minWave
     land.range = 0.0;
     const float keep = static_cast<float>(saturate(outcrop * 1.6));
     land.flowMask = std::max(rock.flowMask * keep, static_cast<float>(0.8 * steepShare * saturate(-carved / 14.0)));
-    land.talusMask = std::max(rock.talusMask * keep, static_cast<float>(bare * smoothstep(0.30, 0.48, slope) * (1.0 - smoothstep(0.52, 0.68, slope))));
+    land.talusMask = std::max(rock.talusMask * keep, static_cast<float>(bare * (1.0 - 0.85 * flanked) * smoothstep(0.30, 0.48, slope) * (1.0 - smoothstep(0.52, 0.68, slope))));
     land.wearMask = std::max(rock.wearMask * keep, static_cast<float>(0.75 * crest * bare));
     land.strataMask = std::max(rock.strataMask * keep, static_cast<float>(m.hard * bare));
     land.stampWeight = static_cast<float>(std::max(bare, 0.02));
     (void)above;
+    land.flanked = flanked;
     return land;
 }
 
@@ -574,13 +604,28 @@ TerrainSample TerrainModel::sampleWild(const Vec3d& unitDir, double minWavelengt
         height = shoreForm(unitDir, height, slope, Nature->p.shores * (1.0 - shelterAt(bent)), minWavelengthM, quiet);
     }
     GorgeSite cuts;
-    if (Nature->p.gorges > 0.0 && land.heightM > 6.0 && terrainOctaveWeight(600.0, minWavelengthM) > 0.0) {
+    if (Nature->p.gorges > 0.0 && land.heightM > 6.0 && terrainOctaveWeight(600.0, minWavelengthM) > 0.0 && Nature->rivers->anyListedAt(bent)) { // (what follows is for the rivers listed here)
         // (The high floor the river has sawn into is hundreds of metres wide and shows from far away; it used to go with its narrow slot, and
         // the land beside a mountain river sank by 60 m where a coarser patch began.)
         const double along = gradientNoise3(unitDir * (r / 9000.0), p.seed + 8740u) + 0.4 * gradientNoise3(unitDir * (r / 2600.0), p.seed + 8741u);
         cuts.cut = smoothstep(0.30, 0.42, along + 0.46 * Nature->p.gorges + 0.5 * smoothstep(0.02, 0.10, m.rugged) - 0.25) * (1.0 - smoothstep(0.55, 0.9, m.alluvium)) * terrainOctaveWeight(600.0, minWavelengthM)
                    * smoothstep(6.0, 16.0, land.heightM) * (1.0 - smoothstep(3.0, 20.0, m.sandM)) // (no slot stands open in loose sand, nor ends at a line above the sea)
                    * (Nature->p.priorRivers ? 1.0 : smoothstep(0.020, 0.055, m.rugged)); // (and in level country there is nothing to saw into: a river there lies in its meadows)
+        const bool kFloors = Nature->p.flanks > 0.0;
+        if (kFloors) { cuts.floors = asWasAt(Nature->p, unitDir) * (1.0 - land.sheer);
+            if (cuts.floors > 0.0) {
+                // (No river keeps one width for long. Each side by itself: the two are farther apart than the finer of these.)
+                const double broad = gradientNoise3(unitDir * (r / 7000.0), p.seed + 8760u) + 0.7 * gradientNoise3(unitDir * (r / 1900.0), p.seed + 8761u);
+                cuts.broad = clampd(0.85 + 1.9 * broad, 0.22, 1.7);
+                // What the side valleys brought down lies as a fan before their mouths; and on one side or the other an older floor stands a step higher.
+                if (land.flanked > 0.0) {
+                const Runoff side = runoffAt(*Nature->map, Nature->p, runoffBent(Nature->p, bent, 2), 2);
+                cuts.fanM = 11.0 * (1.0 - smoothstep(20.0, 300.0, side.offM)) * smoothstep(0.5, 4.0, side.drains) * land.flanked;
+                cuts.wall = bluffAt(Nature->p, unitDir) * land.flanked; // (on one stretch in three the river has cut under the high ground, and that stands as a wall)
+                }
+                cuts.broad *= 1.0 - 0.45 * cuts.wall;
+                cuts.stepM = (1.0 - cuts.wall) * 7.0 * smoothstep(0.02, 0.12, gradientNoise3(unitDir * (r / 2600.0), p.seed + 8762u));
+            } cuts.groundM = land.heightM; if (cuts.cut > 0.0 && cuts.floors > 0.0) { cuts.cut *= lerpd(1.0, gorgeCountry(Nature->p, unitDir), cuts.floors); } }
         if (cuts.cut > 0.0) {
             cuts.groundM = land.heightM;
             cuts.liftM = 54.0 * (0.5 + gradientNoise3(unitDir * (r / 5200.0), p.seed + 8742u));
@@ -598,8 +643,9 @@ TerrainSample TerrainModel::sampleWild(const Vec3d& unitDir, double minWavelengt
     }
     const double lake = Nature->map->lakeAt(bent);
     if (height > 0.0) {
-        if (const double hill = hillsAt(Nature->p, unitDir, m, Nature->p.downs > 0.0 ? std::min(river.clear, river.room) : river.clear, minWavelengthM); hill != 0.0) { height += hill * Nature->map->clearOfLakes(bent); }
+        if (const double hill = hillsAt(Nature->p, unitDir, m, Nature->p.downs > 0.0 ? std::min(river.clear, river.room) : river.clear, minWavelengthM, Nature->p.flanks <= 0.0 ? 0.0 : land.within6 >= 0.0 ? land.within6 : Nature->map->at(bent, 6000.0).rugged); hill != 0.0) { static constexpr double kHill = 0.5; height += (1.0 - kHill * land.flanked) * hill * Nature->map->clearOfLakes(bent); }
     }
+    if (river.openM < 0.0 && height > 2.0 && !(lake > kNoWaterM * 0.5)) { height += river.openM * smoothstep(2.0, 8.0, height) * Nature->map->clearOfLakes(bent); }
     double gorge = 0.0;
     // A river lies lowest in its valley. Where a gully or a terrace has cut deeper beside it, the floor is laid up again (gravel
     // that the river itself brought), falling away gently further out. Lake beds stay as deep as they are.
@@ -747,7 +793,7 @@ TerrainSample TerrainModel::sampleWild(const Vec3d& unitDir, double minWavelengt
     // Only sites added after the country was laid reach this far.
     double siteKeep = 1.0;
     bool inPit = false;
-    gradeSites(unitDir, unitDir * Params.radiusM, height, siteKeep, inPit);
+    gradeSites(unitDir, unitDir * Params.radiusM, height, siteKeep, inPit, s.bankShare);
     if (inPit || siteKeep < 0.5) { s.waterHeightM = kNoWaterM; s.riverDistanceM = 1.0e6; }
     s.heightM = height;
     if (height < 0.0 && s.waterHeightM < 0.0 && Nature->p.sea && !inPit) { s.waterHeightM = 0.0; }
@@ -886,6 +932,10 @@ void TerrainModel::nearReliefAt(const Vec3d& unitDir, double minWavelengthM, boo
         if (d <= 0.0) { return; }
         room *= smoothstep(0.0, 500.0, d);
     }
+    // (How steep it is first: a third of this land lies level and gets nothing, and asking for the waters near by costs more than all the rest.)
+    const Vec3d rise = nearRiseAt(unitDir);
+    const double slope = length(rise);
+    if (slope <= 0.05) { return; }
     double bank = 150.0, lake = -1.0e9;
     if (Vec3d then; chartAt(unitDir, then) > 0.5) { bank = Built->land->Water.bankWithinM(then, bank, &lake, ground.heightM); }
     else if (Water.isBuilt()) { bank = Water.bankWithinM(unitDir, bank, &lake, ground.heightM); }
@@ -893,8 +943,8 @@ void TerrainModel::nearReliefAt(const Vec3d& unitDir, double minWavelengthM, boo
     if (room <= 0.0) { return; }
     Vec3d bent;
     NatureSample m = Nature->mapAt(unitDir, minWavelengthM, bent);
-    m.uphill = nearRiseAt(unitDir); m.heightM = ground.heightM; m.sandM = 0.0; m.flow = 0.0; m.alluvium = 0.0; m.rugged = 0.0;
-    const double slope = length(m.uphill), steepShare = room * smoothstep(0.05, 0.26, slope);
+    m.uphill = rise; m.heightM = ground.heightM; m.sandM = 0.0; m.flow = 0.0; m.alluvium = 0.0; m.rugged = 0.0;
+    const double steepShare = room * smoothstep(0.05, 0.26, slope);
     double carved = 0.0, crest = 0.0, raise = 0.0;
     Vec3d uphill = m.uphill;
     if (steepShare > 0.0) {
@@ -968,6 +1018,7 @@ TerrainSample TerrainModel::passOver(const TerrainSample& b, TerrainSample a, do
     a.heightM = mixd(b.heightM, a.heightM);
     a.landness = mixd(b.landness, a.landness);
     a.mountain = mixd(b.mountain, a.mountain);
+    a.bankShare = mixd(b.bankShare, a.bankShare);
     if (wetA && wetB) { a.waterHeightM = mixd(b.waterHeightM, a.waterHeightM); }
     else if (wetA) { a.waterHeightM -= 60.0 * (1.0 - share); }
     else if (wetB) { a.waterHeightM = b.waterHeightM - 60.0 * share; }
@@ -1002,6 +1053,62 @@ DuneLie TerrainModel::dunesLieAt(const Vec3d& unitDir, double sandM, double minW
     if (!Nature || !Nature->dunes) { return DuneLie(); }
     return dunesAt(*Nature->dunes, unitDir, Params.radiusM, Nature->p.seed + 28000u, sandM, minWavelengthM, Nature->p.flats);
 }
+
+double TerrainModel::duneRoomAt(const Vec3d& unitDir, double sandM, double slopeDeg) const {
+    const double before = 1.0 - smoothstep(1.0, 5.0, sandM);
+    if (!Nature || Nature->p.duneLife <= 0.0 || sandM <= 1.0) { return before; }
+    const DuneLie lie = dunesLieAt(unitDir, sandM, 0.0);
+    if (lie.levelM <= 0.0) { return before; }
+    const double r = Params.radiusM;
+    const uint32_t seed = Nature->p.seed + 28400u;
+    const auto noise = [&](double wide, uint32_t salt) { return gradientNoise3(unitDir * (r / wide), seed + salt); };
+    const double firm = 1.0 - smoothstep(0.15, 1.1, lie.sandM); // (the gravel between the dunes, whatever the map's mean)
+    const double low = 1.0 - smoothstep(0.55, 1.05, lie.sandM / lie.levelM), calm = 1.0 - smoothstep(9.0, 19.0, slopeDeg);
+    const double company = smoothstep(0.02, 0.34, noise(260.0, 0u) + 0.55 * noise(83.0, 1u) + 0.30 * noise(29.0, 2u));
+    return lerpd(before, std::max({before, 0.85 * firm, 0.55 * low * calm * company}), Nature->p.duneLife);
+}
+// One place to a cell and well inside it, so that a point asks its own cell only. Of nine lots the one with the most water and the deepest hollow is taken; each thread keeps the cells it has asked for.
+double TerrainModel::groveAt(const Vec3d& unitDir) const {
+    if (!Nature || Nature->p.groves <= 0.0) { return 0.0; }
+    struct Kept { uint64_t of = 0, key = 0; Vec3d at, along; double longM = 0.0, wideM = 0.0; };
+    static thread_local std::vector<Kept> kept(1024);
+    const double r = Params.radiusM; const int n = std::max(8, static_cast<int>(r * (kPi / 2.0) / 1700.0));
+    const FaceUv uv = directionToFaceUv(unitDir);
+    const int i = std::min(n - 1, static_cast<int>(clampd((uv.u + 1.0) * 0.5 * n, 0.0, n - 1.0e-6))), j = std::min(n - 1, static_cast<int>(clampd((uv.v + 1.0) * 0.5 * n, 0.0, n - 1.0e-6)));
+    const uint64_t key = (static_cast<uint64_t>(uv.face) << 48) | (static_cast<uint64_t>(i) << 24) | static_cast<uint64_t>(j);
+    Kept& k = kept[mix64(key) & 1023u];
+    if (k.of != Nature->serial || k.key != key) {
+        k = Kept(); k.of = Nature->serial; k.key = key;
+        uint64_t lots = mix64(key ^ (static_cast<uint64_t>(Params.seed) + 0x6809E5ull));
+        const auto lot = [&] { lots = mix64(lots + 1); return hashToUnit(lots); };
+        const double luck = lot(), large = lot(), slim = lot();
+        double best = -1.0e9; Vec3d at, along;
+        for (int q = 0; q < 9; ++q) {
+            const double a = (i + 0.20 + 0.60 * lot()) / n, b = (j + 0.20 + 0.60 * lot()) / n;
+            const Vec3d d = faceUvToDirection(uv.face, -1.0 + 2.0 * a, -1.0 + 2.0 * b), east = normalized(cross(std::fabs(d.z) < 0.9 ? Vec3d(0, 0, 1) : Vec3d(1, 0, 0), d)), north = cross(d, east);
+            const auto high = [&](double x, double y) { return heightAt(normalized(d + (east * x + north * y) * (1.0 / r)), 60.0); };
+            const double e = high(120.0, 0.0), w = high(-120.0, 0.0), s = high(0.0, -120.0), o = high(0.0, 120.0), here = high(0.0, 0.0), tilt = std::hypot(e - w, o - s) / 240.0;
+            if (here < 9.0 || tilt > 0.14) { continue; }
+            const double score = 1.2 * natureAt(d, 400.0).flow + 0.10 * clampd(0.25 * (e + w + s + o) - here, -3.0, 3.0) - 2.0 * tilt;
+            if (score > best) { best = score; at = d; const Vec3d down = east * (e - w) + north * (o - s); along = length(down) > 1.0e-6 ? normalized(down) : east; }
+        }
+        if (best > -1.0e8 && wildAt(at) >= 1.0) {
+            const TerrainSample ground = sampleAt(at, 30.0); const Climate air = climateAt(at, ground.heightM);
+            // (Some country has many of them and some hardly any; dry land needs the better place.)
+            const double country = smoothstep(-0.38, 0.22, gradientNoise3(at * (r / 14000.0), Params.seed + 7461u)), fit = smoothstep(2.5, 5.5, air.temperatureC) * smoothstep(0.09, 0.24, air.moisture);
+            if (!ground.underWater() && natureAt(at, 0.0).sandM < 1.0 && luck < Nature->p.groves * fit * lerpd(0.30, 1.0, country)) {
+                k.at = at; k.along = along; k.wideM = lerpd(32.0, 92.0, large * large); k.longM = std::min(205.0, k.wideM * lerpd(1.1, 3.4, slim));
+            }
+        }
+    }
+    if (k.longM <= 0.0) { return 0.0; }
+    const Vec3d off = (unitDir - k.at) * r; const double away = length(off);
+    if (away > 1.35 * k.longM) { return 0.0; }
+    const double x = dot(off, k.along), y = std::sqrt(std::max(0.0, away * away - x * x));
+    const double torn = 0.75 * gradientNoise3(unitDir * (r / 74.0), Params.seed + 7462u) + 0.50 * gradientNoise3(unitDir * (r / 27.0), Params.seed + 7463u);
+    return 1.0 - smoothstep(0.45, 0.95, std::hypot(x / k.longM, y / k.wideM) + torn);
+}
+
 RiverSample TerrainModel::currentAt(const Vec3d& unitDir, Vec3d& driftMps, Vec3d& surfaceNormal) const {
     return riverAt(unitDir, &driftMps, &surfaceNormal);
 }

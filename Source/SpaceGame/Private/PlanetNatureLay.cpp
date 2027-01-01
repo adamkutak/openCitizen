@@ -104,6 +104,10 @@ bool APlanetActor::LayNature(const TCHAR* World)
 	if (PlanetUnreal::Bundled(TEXT("EvenGullies"))) { Params.evenGullies = 1.; }
 	if (FParse::Param(FCommandLine::Get(), TEXT("EvenSeabed"))) { Params.evenSeabed = 1.; }
 	if (PlanetUnreal::Bundled(TEXT("WholeBorders"))) { Params.wholeBorders = FParse::Param(FCommandLine::Get(), TEXT("PriorSpikes")) ? 1. : 2.; } // (-PriorSpikes: with the slits and black spikes at cliffs)
+	// (-Tablelands: rests of an old tableland on Kharis, so that something stands behind the first rise. Until seen.)
+	if (FCString::Stricmp(World, TEXT("kharis")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("Tablelands"))) { Params.outliers = .55; }
+	// (-WideBorders: large tiles, too, meet at one line, on Kharis from 6 km, everywhere up to 49 km. An open joint ran across the picture on the way down. Until seen.)
+	if (FParse::Param(FCommandLine::Get(), TEXT("WideBorders"))) { Params.wideBorders = Params.wallBorders = 1.; }
 	if (PlanetUnreal::Bundled(TEXT("MidGrid"))) { Params.midGrid = 1.; }
 	if (PlanetUnreal::Bundled(TEXT("EvenCrests"))) { Params.evenCrests = .5; }
 	FParse::Value(FCommandLine::Get(), TEXT("EvenCrests="), Params.evenCrests);
@@ -126,12 +130,24 @@ bool APlanetActor::LayNature(const TCHAR* World)
 	// (With it open fields with groves, hedges and single trees round an outpost and a pad before the woods begin. -TownFields=<metres>, 0: none.)
 	{ float Fields = 500.f; if (FParse::Value(FCommandLine::Get(), TEXT("TownFields="), Fields) && !FMath::IsFinite(Fields)) { Fields = 500.f; } Params.townFields = Params.lifeToTowns > 0. ? FMath::Clamp(double(Fields), 0., 2000.) : 0.; }
 	// (And the dry coast round Port Meridian keeps its forest, 40 to 42 % of the land: by the rivers and on the hills, none on the plain by the sea. -PriorTownWoods: half of that. Not seen in the game yet.)
+	// (-TrueWoods: a painted wood within two or three kilometres has the glades, young stands and thin edges of the trees that take its place. Off until seen as a pair.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("TrueWoods"))) { Params.trueWoods = 1.; }
+	// (-TrueRoof: thin woods are painted thin. Off until seen as a pair.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("TrueRoof"))) { Params.trueRoof = 1.; }
+	// (-HillCountry: hills made of their valleys. Built ground, river and lake levels and the approved views stay. Off until seen as films.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("HillCountry"))) { Params.flanks = 1.; }
 	if (Params.lifeToTowns > 0. && FCString::Stricmp(World, TEXT("arden")) == 0 && !FParse::Param(FCommandLine::Get(), TEXT("PriorTownWoods"))) { Params.townWoods = 1.; }
 	if (FParse::Param(FCommandLine::Get(), TEXT("LevelPans"))) { Params.levelPans = 1.; } // (until seen)
 	// (-WoodCountry: the lie of the land decides where forest country stands open and which trees prevail; from orbit it was one even green. Until seen.)
 	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("WoodCountry"))) { Params.woodCountry = 1.; }
 	// (-LifeToDesertTowns: the same on Kharis, where the older rocks round the settlements are dark red on pale stone.)
 	if (FCString::Stricmp(World, TEXT("kharis")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("LifeToDesertTowns"))) { Params.lifeToTowns = 1.; }
+	// (-Groves: small woods where the water of an open plain gathers; on half of the plains nothing stood in view within a kilometre. Until seen.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("Groves"))) { Params.groves = .8; }
+	// (-ShoreRocks: boulders along the rocky stretches of Arden's sea shore, where the land ran bare into the water. Until seen.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("ShoreRocks"))) { Params.shoreRocks = 1.; }
+	// (-DuneLife: plants on the firm ground between Kharis' single dunes and in the hollows of its sand seas. By lot, four places in ten had nothing at all within thirty metres. Until seen.)
+	if (FCString::Stricmp(World, TEXT("kharis")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("DuneLife"))) { Params.duneLife = 1.; }
 	{ float Tufts = 1.f; if (FParse::Value(FCommandLine::Get(), TEXT("RockTufts="), Tufts) && FMath::IsFinite(Tufts)) { Params.rockTufts = FMath::Clamp(double(Tufts), 0., 1.); } }
 	{ float Tall = 0.f; if (FParse::Value(FCommandLine::Get(), TEXT("TallMeadow="), Tall) && FMath::IsFinite(Tall)) { Params.tallMeadow = FMath::Clamp(double(Tall), 0., 1.); } }
 	// (The thin straight plates on the river walls: turned and sunk, nothing else. -PriorSlabs: as before. Kharis' walls have not been looked at with it: there only with -SeatSlabs.)

@@ -448,11 +448,13 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
     // Coarser, and neighbours of two sizes part again. Measured both ways: Tools/planet_lab/more/gap.cpp and check_jagged.sh.)
     const bool sharedRim = params.sharedEdge && terrain.nature();
     int dense = 1; // points of the border to one of its land
-    bool whole = false, bare = false, older = false; // (bare: every point of the border lies in the land itself, for all sizes the same; evened out over each size's own step they stood 11 m apart where a border crosses a cliff)
-    if (sharedRim && terrain.nature()->wholeBorders > 0.0 && terrain.nature()->rockWalls <= 0.0) {
+    bool whole = false, bare = false, older = false, broadTile = false; // (bare: every point of the border lies in the land itself, for all sizes the same; evened out over each size's own step they stood 11 m apart where a border crosses a cliff)
+    // (A tile that may carry a rock skin keeps its plain border: the skin counts the points. Larger ones carry none: buildCliffSkin.)
+    if (sharedRim && terrain.nature()->wholeBorders > 0.0 && (terrain.nature()->rockWalls <= 0.0 || (terrain.nature()->wallBorders > 0.0 && nodeEdgeLengthM(node, radius) > 4200.0))) {
         const double width = nodeEdgeLengthM(node, radius), cell = width / n;
         dense = width > 7000.0 ? 1 : cell > 40.0 ? 4 : cell > 18.0 ? 2 : 1; // (so that its points lie 12 m apart; those of tiles smaller than 700 m do already)
-        bare = width < 7000.0;
+        broadTile = terrain.nature()->wideBorders > 0.0 && width > 7000.0 && width < 60000.0; // (those from 12 to 49 km: cut on demand, below, and asked at 48 m: at 9 m one of them cost 300 ms, for a gain nobody sees from there)
+        bare = width < 7000.0 || broadTile;
         for (int k = 0; bare && !older && k < 9; ++k) { if (terrain.wildAt(faceUvToDirection(node.face, bounds.u0 + bounds.size * 0.5 * (k % 3), bounds.v0 + bounds.size * 0.5 * (k / 3))) < 1.0) { older = true; } }
         // The older land that is kept round settlements, too (walls of 55 m stood in the mountains round the first valley), but no tile that a settlement's
         // own ground reaches, and none of the small ones, which are the land one stands on.
@@ -464,7 +466,7 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
         whole = bare && cell > (terrain.nature()->wholeBorders > 1.5 ? 1.0 : 4.0);
     }
     // (The older land is smooth between its cliffs, so there the common question is asked at 3 m and no teeth come of it; small tiles then agree as well.)
-    const double sharedM = std::min(minWavelength, bare ? (older && terrain.nature()->wholeBorders > 1.5 ? 3.0 : 9.0) : std::max(9.0, params.sharedEdgeShare * edgeStep)), rimStep = sharedRim ? std::min(edgeStep, sharedM) : edgeStep;
+    const double sharedM = std::min(minWavelength, broadTile ? 48.0 : bare ? (older && terrain.nature()->wholeBorders > 1.5 ? 3.0 : 9.0) : std::max(9.0, params.sharedEdgeShare * edgeStep)), rimStep = sharedRim ? std::min(edgeStep, sharedM) : edgeStep;
     const auto rimWave = [&](const Vec3d& dir) { return bare ? sharedM : sharedRim ? lerpd(minWavelength, sharedM, saturate(terrain.wildAt(dir))) : minWavelength; };
 
     outMesh.node = node;
@@ -862,6 +864,34 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
                 const TerrainSample s = terrain.sampleDrawn(dir, rimWave(dir)); // (as a finer tile asks for its own corner here)
                 return Point{dir, s.heightM, s.waterHeightM, column, row};
             };
+            const auto lay = [&](const Point& at, size_t a, size_t b, double q) {
+                outMesh.positions.push_back(toFloat(at.dir * (radius + at.height) - outMesh.origin));
+                outMesh.normals.push_back(toFloat(normalized(toDouble(outMesh.normals[a]) * (1.0 - q) + toDouble(outMesh.normals[b]) * q)));
+                outMesh.heights.push_back(static_cast<float>(at.height));
+                outMesh.waters.push_back(static_cast<float>(at.water));
+                outMesh.masks.push_back(outMesh.masks[q < 0.5 ? a : b]);
+                outMesh.places.push_back({static_cast<float>(at.column), static_cast<float>(at.row), -1});
+                radialDirs.push_back(at.dir);
+            };
+            if (broadTile) {
+                // A piece of 100 to 400 m is cut in halves for as long as the land lies further off it than one sees from ten kilometres up. With points 24 to 48 m apart everywhere
+                // such a tile cost thirty times as much, and it is the first that a start waits for.
+                const double most = 4.0 + 6.0 * saturate((outMesh.cellSizeM - 90.0) / 300.0), least = 20.0 / outMesh.cellSizeM;
+                const auto halve = [&](const auto& self, int k, double from, double fromM, double to, double toM, size_t a, size_t b) -> void {
+                    const Point middle = ask(0.5 * (from + to));
+                    const bool first = to - from > 0.99; // (always once more: a gully in one half does not show in the middle)
+                    if (!first && std::fabs(middle.height - 0.5 * (fromM + toM)) < most) { return; }
+                    if (to - from > 2.0 * least) { self(self, k, from, fromM, 0.5 * (from + to), middle.height, a, b); }
+                    lay(middle, a, b, 0.5 * (from + to) - k);
+                    if (to - from > 2.0 * least) { self(self, k, 0.5 * (from + to), middle.height, to, toM, a, b); }
+                };
+                for (int k = 0; k < n; ++k) {
+                    const size_t a = corner(k), b = corner(k + 1);
+                    starts.push_back(static_cast<uint32_t>(outMesh.positions.size()));
+                    halve(halve, k, k, sampleHeights[a], k + 1.0, sampleHeights[b], a, b);
+                }
+                continue;
+            }
             // Points 12 m apart at most, the same ones for every size of tile. Where the border crosses a cliff, 70 m high within
             // 24 m of ground, a straight piece passes 17 m beside it: there, and one piece to either side, they lie 3 m apart.
             const int many = n * dense, finer = std::max(1, static_cast<int>(std::lround(outMesh.cellSizeM / dense / 3.0)));
@@ -880,13 +910,7 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
                     for (int f = e % dense == 0 ? 1 : 0; f < parts; ++f) {
                         const double along = (e + static_cast<double>(f) / parts) / dense, q = along - k;
                         const Point at = f == 0 ? points[static_cast<size_t>(e)] : ask(along);
-                        outMesh.positions.push_back(toFloat(at.dir * (radius + at.height) - outMesh.origin));
-                        outMesh.normals.push_back(toFloat(normalized(toDouble(outMesh.normals[a]) * (1.0 - q) + toDouble(outMesh.normals[b]) * q)));
-                        outMesh.heights.push_back(static_cast<float>(at.height));
-                        outMesh.waters.push_back(static_cast<float>(at.water));
-                        outMesh.masks.push_back(outMesh.masks[q < 0.5 ? a : b]);
-                        outMesh.places.push_back({static_cast<float>(at.column), static_cast<float>(at.row), -1});
-                        radialDirs.push_back(at.dir);
+                        lay(at, a, b, q);
                     }
                 }
             }

@@ -93,6 +93,7 @@ struct NatureParams {
     double lava = 0.0, cones = 0.0;         // lava fields; how thickly cinder cones stand in them
     double lavaGrowth = 0.0;     // 1: where it rains moss grows over a lava sheet, and heath and sedge fill its cracks and hollows, whatever its age; 0: young lava is bare
     double yardangs = 0.0;       // keels cut by the wind
+    double outliers = 0.0;       // rests of an old tableland, flat-topped and in groups, in how much of the country; 0: none
     double tors = 0.0;           // rock piles on worn hilltops
     double riverLoops = 0.0;     // 0..1: how far rivers swing from side to side in flat valleys
     double seatSlabs = 0.0;      // 1: a slab whose cut border would stand clear of the wall is turned and sunk until it does not; 0: only its middle is set in
@@ -104,13 +105,21 @@ struct NatureParams {
     double evenSeabed = 0.0;     // 1: the sea floor below 1.5 m stays within the map's own depths; 0: along steep coasts it falls into a trench up to 25 m deeper
     double midGrid = 0.0;        // 1: a tile of 1.1 to 2.25 km in open country has points 24 m apart, not 48 m as the one twice its size; 0: from six kilometres to three the land gets no finer
     double wholeBorders = 0.0;   // 2: as 1, for small tiles too, and no apron stands out before a wall; 1: the border of a tile up to 6 km in open country lies in the same points for every size, 12 m apart, 3 m at a cliff, for no wall beside a finer tile; 0: straight pieces
+    double wallBorders = 0.0;    // 1: tiles over 4.2 km share their borders (wholeBorders) in a country of carved walls too; 0: open joints between them from ten kilometres up
+    double wideBorders = 0.0;    // 1: tiles of 12, 25 and 49 km share their borders as well; 0: beside a finer one they stood up to 230 m off, an open joint in the picture from ten kilometres up
     double evenCrests = 0.0;     // over how much of its finest wavelength a far tile rounds a mountain's edge; 0: over 1.5, and beyond some kilometres it has none, so that ridges lie 40 to 100 m too low
     double wholeBluffs = 0.0;    // 1: far tiles keep the high ground behind a sea cliff (72 to 116 m), as near ones do; 0: from ten kilometres off it lies that much too low
     double farShares = 0.0;      // 1: a texel wide enough to hide slopes, streams and tongues of lava shows the mean of what stands in it, not what lies under its middle
     double lavaTone = 0.0;       // 1: young lava dark grey-brown, not black, and no straight border between young and old (colour only, the ground keeps its shape)
     double wovenWoods = 0.0;     // 1: the edge of the woods wanders in every size from a hillside to a whole country, as rain, soil and old fires leave it; 0: only up to four kilometres, so that from orbit woods are spots of one size
+    double duneLife = 0.0;       // 1: a dry world's sand is not empty: plants stand on the firm ground between single dunes, and in loose companies in the hollows of a sand sea (duneRoomAt)
+    double shoreRocks = 0.0;     // 1: stretches of the sea shore are rocky: boulders and broken stone in companies from the shallows to above the swash, most where the land behind falls steeply
+    double groves = 0.0;         // how many of the cells of 1.7 km on open plains have a small wood where their water gathers (TerrainModel::groveAt); none in frost or full desert
     double lifeToTowns = 0.0;    // 1: this country's plants and ground colours grow over the older land as well, up to where a settlement's own ground begins (TerrainModel::lifeAt); 0: only where the land is its own
     double woodCountry = 0.0;    // 1: the lie of the land decides how open a country is and which trees prevail: meadows on the flood plains of its larger rivers, heath on high backs, conifers on sour rock; 0: one wood, with clearings, from coast to coast
+    double trueWoods = 0.0;      // 1: a wood near by is painted as closed as the trees planted there close it, stand by stand: young poles, glades and thin edges are open in the paint too (plantedRoofAt)
+    double trueRoof = 0.0;       // 1: a wood is painted no closer than the trees planted there close it: thin where dry or cold country bears junipers and stunted oaks (standRoof)
+    double flanks = 0.0;         // 1: hill country is made of its valleys: every slope rises from the bed below it and meets the next one in a ridge, rivers lie on broad floors; high mountains, plains, coasts and approved places keep their shape
     double townWoods = 0.0;      // on the older land round the settlements (needs lifeToTowns): how much of the wood that a dry climate takes there is kept, on hills and along rivers, never on the plain by the sea; 0: none
     double townFields = 0.0;     // metres of open fields and meadows round an outpost, with groves in them, before its woods begin (needs lifeToTowns); 0: the woods stand right behind the last house
     double tallMeadow = 0.0;     // share of tall grass in a middling meadow, in stands of 5 to 40 m with short flowery turf between them; 0: by the plant community alone
@@ -201,6 +210,10 @@ public:
     // reachM: how far to either side the round top is replaced.
     struct Crest { double liftM = 0.0, offM = 1.0e9, sure = 0.0; Vec3d uphill; };
     Crest crestAt(const Vec3d& unitDir, double reachM, double roundM = 0.0) const;
+    // Height and slope alone, the very numbers of at(): the marks are the dearer half of it.
+    NatureSample formAt(const Vec3d& unitDir, double minWavelengthM) const;
+    // How rugged it is over two wide stretches (metres, both over two cells): the very numbers of at(), which reads eight other things besides.
+    void ruggedAt(const Vec3d& unitDir, double wideM, double widerM, double& wide, double& wider) const;
     double lakeAt(const Vec3d& unitDir) const;
     // 0 in a cell that holds a lake .. 1 a whole cell away from any: room for hills, without a step where the lake's cells end.
     double clearOfLakes(const Vec3d& unitDir) const;
@@ -226,6 +239,7 @@ private:
     std::string Path;
     CoastMarks Coast;
     std::vector<uint64_t> LakeBlocks; // a bit for every 8 by 8 cells: nearly all of the world has none
+    template <bool Marks> NatureSample read(const Vec3d& unitDir, double minWavelengthM, bool evenSeabed) const;
     int FirstMarks = 0;
     double RadiusM = 0.0, CellM = 0.0, LowM = 0.0, HighM = 0.0;
     uint32_t Seed = 0;

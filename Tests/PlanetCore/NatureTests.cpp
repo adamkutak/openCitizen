@@ -1,6 +1,7 @@
 // The baked country: never touches ground that has been built on, joins it without a step, and is
 // the same wherever it is asked for.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -45,7 +46,7 @@ std::shared_ptr<const NatureMap> smallMap(NatureParams p, bool calm = false, uin
         }
     }
     std::vector<RiverReach> reaches;
-    const char* path = "Intermediate/Standalone/nature_test.pnat";
+    const std::string kept = ownFile("nature_test"); const char* path = kept.c_str();
     CHECK(NatureMap::save(path, p, height, marks, n, reaches));
     auto map = std::make_shared<NatureMap>();
     CHECK(map->load(path));
@@ -176,6 +177,35 @@ TEST(dry_country_round_a_town_keeps_its_woods) {
     CHECK(more > 50);
 }
 
+TEST(thin_woods_are_painted_thin_and_closed_ones_as_before) {
+    NatureParams p = ardenNature();
+    const double r = p.radiusM;
+    int thinner = 0, closed = 0;
+    for (const uint8_t rain : {uint8_t(80), uint8_t(150)}) { // (a dry world, a damp one)
+        TerrainModel today(makeEarthlikeParams(r, p.seed));
+        const auto map = smallMap(p, true, rain);
+        today.setNature(map, p);
+        TerrainModel thin(today);
+        NatureParams q = p; q.trueRoof = 1.0;
+        thin.setNature(map, q);
+        for (int k = 0; k < 4000; ++k) {
+            const double up = 0.9 - 1.8 * (k + 0.5) / 4000.0, turn = k * 2.399963, side = std::sqrt(1.0 - up * up);
+            const Vec3d d(side * std::cos(turn), side * std::sin(turn), up);
+            const TerrainSample at = today.sampleAt(d, 8.0);
+            CHECK(same(at, thin.sampleAt(d, 8.0)));
+            if (at.underWater()) { continue; }
+            const SurfaceColour a = surfaceColourAt(today, d, at, 6.0, 30.0), b = surfaceColourAt(thin, d, at, 6.0, 30.0);
+            CHECK(b.canopy >= 0.0 && b.canopy <= a.canopy);
+            if (a.canopy < 0.1) { continue; }
+            const Climate here = today.climateAt(d, at.heightM);
+            if (here.moisture < 0.36) { ++thinner; CHECK(b.canopy < 0.7 * a.canopy); }
+            if (here.moisture > 0.50 && here.temperatureC > 8.0 && a.tone > 0.40) { ++closed; CHECK(b.canopy == a.canopy); CHECK(b.tone == a.tone); }
+        }
+    }
+    CHECK(thinner > 20);
+    CHECK(closed > 50);
+}
+
 TEST(the_lie_of_the_land_opens_forest_country_and_moves_nothing) {
     NatureParams p = ardenNature();
     const double r = p.radiusM;
@@ -248,7 +278,7 @@ TEST(nature_lakes_are_level_and_found_again) {
             lakes.push_back({static_cast<uint32_t>(j * n + i), 100.0f});
         }
     }
-    const char* path = "Intermediate/Standalone/nature_lakes.pnat";
+    const std::string kept = ownFile("nature_lakes"); const char* path = kept.c_str();
     CHECK(NatureMap::save(path, p, height, marks, n, {}, lakes));
     auto map = std::make_shared<NatureMap>();
     CHECK(map->load(path));
@@ -593,6 +623,195 @@ TEST(near_relief_leaves_built_ground_and_water_to_the_last_bit) {
     } }
     std::printf("    near relief: %d built points moved, %d of the open country; %d in water, %d moved, %d flooded; %d of %d level ones moved; %d of 25600 shaped by over half a metre, %.0f to %.0f m\n", other, open, wet, moved, flooded, bent, level, shaped, least, most);
     CHECK(other == 0); CHECK(open == 0); CHECK(wet > 100); CHECK(moved == 0); CHECK(flooded == 0); CHECK(level > 100); CHECK(bent == 0); CHECK(shaped > 4000);
+}
+
+// Rests of an old tableland on Kharis (NatureParams::outliers): built ground and the views judged good stay to the last bit, elsewhere they only add, and never more than their own height.
+TEST(tablelands_leave_built_ground_alone) {
+    TerrainParams p = makeDesertParams(kKharisGroundM, 42 + 31);
+    const std::string folder = "Content/Terrain/Stamps/kharis/";
+    const auto map = std::make_shared<NatureMap>();
+    if (p.radiusM < 9.0e5 || !map->load(folder + natureFile("kharis")) || !map->fits(p.radiusM)) { std::printf("    tablelands: NOT CHECKED, the full size world's map is not here\n"); return; }
+    auto bank = std::make_shared<StampBank>(); bank->loadManifest(folder + "kharis_stamps_manifest.json"); p.stampBank = bank;
+    TerrainModel was(p), now(p); NatureParams n; CHECK(natureOf("kharis", n)); CHECK(n.outliers == 0.0); n.greatDunes = n.stoneHerds = n.rockWalls = 1.0; was.setNature(map, n); n.outliers = 0.55; now.setNature(map, n);
+    const double R = p.radiusM;
+    std::vector<std::array<double, 4>> kept; // direction, metres about it
+    if (std::FILE* f = std::fopen("Tools/planet_lab/sites_kharis.txt", "r")) { std::array<double, 4> k; while (std::fscanf(f, "%lf %lf %lf %lf", &k[0], &k[1], &k[2], &k[3]) == 4) { kept.push_back(k); } std::fclose(f); }
+    const size_t sites = kept.size();
+    for (const auto& v : {std::array<double, 2>{1.33, -118.88}, {0.8744, -121.01244}, {-44.632, -30.4056}, {22.09629, 130.16229}}) {
+        const double a = v[0] * kPi / 180.0, o = v[1] * kPi / 180.0; kept.push_back({std::cos(a) * std::cos(o), std::cos(a) * std::sin(o), std::sin(a), 5900.0});
+    }
+    int moved = 0;
+    for (const auto& k : kept) {
+        const Vec3d at = normalized(Vec3d(k[0], k[1], k[2])), east = normalized(cross(Vec3d(0.0, 0.0, 1.0), at)), north = cross(at, east); int here = 0;
+        for (int i = 0; i < 60; ++i) {
+            const double out = k[3] * std::sqrt((i + 0.5) / 60.0), turn = i * 2.399963;
+            const Vec3d d = normalized(at * R + (east * std::cos(turn) + north * std::sin(turn)) * out);
+            here += was.heightAt(d) != now.heightAt(d);
+        }
+        if (here) { std::printf("    tablelands: %d of 60 points moved about %.4f %.4f\n", here, std::asin(at.z) * 180.0 / kPi, std::atan2(at.y, at.x) * 180.0 / kPi); }
+        moved += here;
+    }
+    int higher = 0, lower = 0; double most = 0.0;
+    for (int k = 0; k < 6000; ++k) {
+        const double z = 1.0 - (k + 0.5) / 3000.0, turn = k * 2.399963, s = std::sqrt(1.0 - z * z);
+        const Vec3d d(s * std::cos(turn), s * std::sin(turn), z); const double by = now.heightAt(d, 20.0) - was.heightAt(d, 20.0);
+        higher += by > 5.0; lower += by < -45.0; most = std::max(most, by);
+    }
+    std::printf("    tablelands: %zu sites and 4 views, %d points moved; of 6000 places %d over 5 m higher, %d over 45 m lower (dunes make way), at most %.0f m\n", sites, moved, higher, lower, most);
+    CHECK(moved == 0); CHECK(higher > 120 && higher < 900); CHECK(lower < 60); CHECK(most < 420.0);
+}
+
+// Life in the sand (NatureParams::duneLife): moves no ground, takes no plant away, puts none on a dune's steep side, and fills hollows of the sand seas without covering them.
+TEST(dune_life_fills_hollows_and_moves_nothing) {
+    TerrainParams p = makeDesertParams(kKharisGroundM, 42 + 31);
+    const std::string folder = "Content/Terrain/Stamps/kharis/";
+    const auto map = std::make_shared<NatureMap>();
+    if (p.radiusM < 9.0e5 || !map->load(folder + natureFile("kharis")) || !map->fits(p.radiusM)) { std::printf("    dune life: NOT CHECKED, the full size world's map is not here\n"); return; }
+    TerrainModel was(p), now(p); NatureParams n; CHECK(natureOf("kharis", n)); CHECK(n.duneLife == 0.0); n.greatDunes = 1.0; was.setNature(map, n); n.duneLife = 1.0; now.setNature(map, n);
+    int deep = 0, held = 0, moved = 0, fewer = 0, steep = 0;
+    for (int k = 0; k < 4000; ++k) {
+        const double z = 1.0 - (k + 0.5) / 2000.0, turn = k * 2.399963, s = std::sqrt(1.0 - z * z);
+        const Vec3d d(s * std::cos(turn), s * std::sin(turn), z);
+        const double sand = now.natureAt(d).sandM, before = was.duneRoomAt(d, sand, 3.0), room = now.duneRoomAt(d, sand, 3.0);
+        CHECK(room >= 0.0 && room <= 1.0); fewer += room < before - 1.0e-9; moved += was.heightAt(d) != now.heightAt(d);
+        steep += sand > 26.0 && now.duneRoomAt(d, sand, 30.0) > 0.86 * (1.0 - smoothstep(0.15, 1.1, now.dunesLieAt(d, sand, 0.0).sandM)) + 1.0e-9;
+        if (sand > 5.0) { ++deep; held += room > 0.05; }
+    }
+    std::printf("    dune life: of %d places in deep sand %d can hold plants\n", deep, held);
+    CHECK(moved == 0); CHECK(fewer == 0); CHECK(steep == 0); CHECK(deep > 400); CHECK(held > deep / 20); CHECK(held < deep * 3 / 4);
+}
+
+// Boulders along the sea (NatureParams::shoreRocks): a rocky shore gets them, some in the water, none far below it or high above, and land away from the sea keeps each stone it had.
+TEST(shore_rocks_keep_to_the_shore) {
+    TerrainParams p = makeEarthlikeParams(kArdenRadiusM, 42);
+    const std::string folder = "Content/Terrain/Stamps/arden/";
+    const auto map = std::make_shared<NatureMap>();
+    if (p.radiusM < 9.0e5 || !map->load(folder + natureFile("arden")) || !map->fits(p.radiusM)) { std::printf("    shore rocks: NOT CHECKED, the full size world's map is not here\n"); return; }
+    TerrainModel was(p), now(p); NatureParams n; CHECK(natureOf("arden", n)); CHECK(n.shoreRocks == 0.0); was.setNature(map, n); n.shoreRocks = 1.0; now.setNature(map, n);
+    const double r = p.radiusM;
+    int shore = 0, wet = 0, far = 0, missing = 0, inland = 0, changed = 0;
+    const auto ask = [&](double lat, double lon, bool sea) {
+        const double a = lat * kPi / 180.0, o = lon * kPi / 180.0; const Vec3d at(std::cos(a) * std::cos(o), std::cos(a) * std::sin(o), std::sin(a));
+        for (const FieldSize size : {FieldSize::Great, FieldSize::Middle, FieldSize::Small}) {
+            const NodeId node = nodeContaining(at, levelForEdgeLength(r, fieldNodeEdgeM(size)));
+            std::vector<CragPiece> before, after; scatterFieldRocks(was, node, size, before); scatterFieldRocks(now, node, size, after);
+            missing += static_cast<int>(before.size()) > static_cast<int>(after.size());
+            if (!sea) { inland += static_cast<int>(before.size()); changed += before.size() != after.size(); for (size_t k = 0; k < std::min(before.size(), after.size()); ++k) { changed += length(before[k].position - after[k].position) > 0.0; } continue; }
+            shore += static_cast<int>(after.size()) - static_cast<int>(before.size());
+            for (const CragPiece& one : after) { const double h = now.heightAt(normalized(one.position)); wet += h < 0.0; far += h < -4.0; }
+        }
+    };
+    ask(13.12072, 38.92465, true); ask(22.69610, 170.88199, true); ask(-12.68928, -144.96930, true);
+    ask(31.8255, 77.7485, false); ask(22.0560, -60.8800, false); ask(-28.25726, 4.86187, false);
+    std::printf("    shore rocks: %d more at three shores, %d in the water; inland %d, %d of them changed\n", shore, wet, inland, changed);
+    CHECK(shore > 60); CHECK(wet > 5); CHECK(far == 0); CHECK(missing == 0); CHECK(changed == 0);
+}
+
+// Groves on open plains (NatureParams::groves): they add wood in places, take none away, move no ground and keep off built land.
+TEST(groves_stand_on_plains_and_move_no_ground) {
+    TerrainParams p = makeEarthlikeParams(kArdenRadiusM, 42);
+    const std::string folder = "Content/Terrain/Stamps/arden/";
+    const auto map = std::make_shared<NatureMap>();
+    if (p.radiusM < 9.0e5 || !map->load(folder + natureFile("arden")) || !map->fits(p.radiusM)) { std::printf("    groves: NOT CHECKED, the full size world's map is not here\n"); return; }
+    TerrainModel was(p), now(p); NatureParams n; CHECK(natureOf("arden", n)); CHECK(n.groves == 0.0); was.setNature(map, n); n.groves = 0.8; now.setNature(map, n);
+    int cells = 0, with = 0, moved = 0, fewer = 0, more = 0, built = 0;
+    const double r = p.radiusM;
+    for (int k = 0; k < 400; ++k) {
+        const double z = 1.7 * hashToUnit(mix64(static_cast<uint64_t>(k) + 5011u)) - 0.85, a = 2.0 * kPi * hashToUnit(mix64(static_cast<uint64_t>(k) + 90011u)), w = std::sqrt(1.0 - z * z);
+        const Vec3d mid(w * std::cos(a), w * std::sin(a), z), e = normalized(cross(Vec3d(0, 0, 1), mid)), north = cross(mid, e);
+        if (now.heightAt(mid, 60.0) < 12.0) { continue; }
+        ++cells; bool found = false;
+        for (int j = -8; j <= 8 && !found; ++j) { for (int i = -8; i <= 8; ++i) {
+            const Vec3d d = normalized(mid + (e * (i * 100.0) + north * (j * 100.0)) * (1.0 / r));
+            const double grove = now.groveAt(d); CHECK(grove >= 0.0 && grove <= 1.0);
+            if (grove < 0.9) { continue; }
+            found = true; built += now.wildAt(d) < 1.0;
+            const TerrainSample s = was.sampleAt(d, 6.0); moved += s.heightM != now.sampleAt(d, 6.0).heightM;
+            const Climate air = was.climateAt(d, s.heightM); const double before = wildWoods(was, d, s, 2.0, air, 0.0), after = wildWoods(now, d, s, 2.0, air, 0.0);
+            more += after > before + 0.1; fewer += after < before - 1e-9;
+            break;
+        } }
+        with += found;
+    }
+    std::printf("    groves: beside %d of %d places on land; %d with more wood\n", with, cells, more);
+    CHECK(with > cells / 20); CHECK(more > 5); CHECK(moved == 0); CHECK(fewer == 0); CHECK(built == 0);
+}
+
+// The painted wood is as closed as the trees that take its place (NatureParams::trueWoods, plantedRoofAt), block by block of 50 m; from far off it stays as it was, and nothing planted changes.
+TEST(painted_woods_are_as_closed_as_planted_ones) {
+    TerrainParams p = makeEarthlikeParams(kArdenRadiusM, 42);
+    const std::string folder = "Content/Terrain/Stamps/arden/";
+    const auto map = std::make_shared<NatureMap>();
+    if (p.radiusM < 9.0e5 || !map->load(folder + natureFile("arden")) || !map->fits(p.radiusM)) { std::printf("    painted woods: NOT CHECKED, the full size world's map is not here\n"); return; }
+    TerrainModel was(p), now(p); NatureParams n; CHECK(natureOf("arden", n)); CHECK(n.trueWoods == 0.0); was.setNature(map, n); n.trueWoods = 1.0; now.setNature(map, n);
+    const double r = p.radiusM, places[3][2] = {{4.32906, -76.75246}, {-2.90524, 22.86854}, {21.36626, -55.60592}};
+    double sum[3] = {}, square[3] = {}, both[2] = {}, off = 0.0; int blocks = 0, changed = 0;
+    for (const auto& place : places) {
+        const double la = place[0] * kPi / 180.0, lo = place[1] * kPi / 180.0;
+        const Vec3d mid(std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)), e = normalized(cross(Vec3d(0, 0, 1), mid)), north = cross(mid, e);
+        for (int k = 0; k < 16; ++k) {
+            const Vec3d at = normalized(mid + (e * ((k % 4 - 1.5) * 900.0) + north * ((k / 4 - 1.5) * 900.0)) * (1.0 / r));
+            const NodeId node = nodeContaining(at, levelForEdgeLength(r, kStandNodeM)); const NodeBounds box = nodeBounds(node); const double edge = nodeEdgeLengthM(node, r);
+            std::vector<StandTree> trees, same; scatterStands(was, node, trees); scatterStands(now, node, same); changed += trees.size() != same.size();
+            const Vec3d c = nodeCenterDirection(node), u = normalized(faceUvToDirection(node.face, box.u0 + box.size, box.v0 + 0.5 * box.size) - faceUvToDirection(node.face, box.u0, box.v0 + 0.5 * box.size)), v = cross(c, u);
+            for (int b = 0; b < 4; ++b) { // (the four blocks round the middle, so that no crown from next door is missed)
+                const double x0 = (b & 1 ? 0.0 : -0.25) * edge, y0 = (b & 2 ? 0.0 : -0.25) * edge; int hidden = 0; double paint[2] = {}, away = 0.0;
+                for (int j = 0; j < 20; ++j) { for (int i = 0; i < 20; ++i) {
+                    const double x = x0 + (i + 0.5) / 80.0 * edge, y = y0 + (j + 0.5) / 80.0 * edge;
+                    for (const StandTree& t : trees) { if (t.fallen) { continue; } const Vec3d d = normalized(t.at.position); const double dx = dot(d, u) * r - x, dy = dot(d, v) * r - y; if (dx * dx + dy * dy < static_cast<double>(t.crownM) * static_cast<double>(t.crownM)) { ++hidden; break; } }
+                } }
+                for (int q = 0; q < 4; ++q) {
+                    const Vec3d d = normalized(c + (u * (x0 + (q & 1 ? 0.1875 : 0.0625) * edge) + v * (y0 + (q & 2 ? 0.1875 : 0.0625) * edge)) * (1.0 / r));
+                    const TerrainSample s = was.sampleAt(d, 24.0); const double slope = was.slopeDegAt(d, 24.0);
+                    paint[0] += 0.25 * (1.0 - std::exp(-1.7 * surfaceColourAt(was, d, s, slope, 24.0).canopy)); paint[1] += 0.25 * (1.0 - std::exp(-1.7 * surfaceColourAt(now, d, s, slope, 24.0).canopy));
+                    away = std::max(away, std::fabs(surfaceColourAt(was, d, s, slope, 200.0).canopy - surfaceColourAt(now, d, s, slope, 200.0).canopy));
+                }
+                const double is[3] = {hidden / 400.0, paint[0], paint[1]}; ++blocks; off = std::max(off, away);
+                for (int q = 0; q < 3; ++q) { sum[q] += is[q]; square[q] += is[q] * is[q]; } both[0] += is[0] * is[1]; both[1] += is[0] * is[2];
+            }
+        }
+    }
+    const auto agree = [&](int q) { const double m = blocks; return (both[q - 1] / m - sum[0] * sum[q] / m / m) / std::sqrt((square[0] / m - sum[0] * sum[0] / m / m) * (square[q] / m - sum[q] * sum[q] / m / m)); };
+    std::printf("    painted woods: %d blocks; the trees hide %.2f, the paint %.2f, with trueWoods %.2f; they agree %.2f and %.2f\n", blocks, sum[0] / blocks, sum[1] / blocks, sum[2] / blocks, agree(1), agree(2));
+    CHECK(changed == 0); CHECK(off == 0.0); CHECK(agree(2) > agree(1) + 0.05); CHECK(agree(2) > 0.7); CHECK(std::fabs(sum[2] - sum[0]) < 0.10 * blocks);
+}
+
+// Hill country made of its valleys (NatureParams::flanks): older land with everything built, the views and landing places judged good, and every river's level stay to the last bit; beds stay wet.
+TEST(hill_country_leaves_built_ground_and_water_levels_alone) {
+    TerrainParams p = makeEarthlikeParams(kArdenRadiusM, 42);
+    const std::string folder = "Content/Terrain/Stamps/arden/";
+    const auto map = std::make_shared<NatureMap>();
+    if (p.radiusM < 9.0e5 || !map->load(folder + natureFile("arden")) || !map->fits(p.radiusM) || !map->hills()) { std::printf("    hill country: NOT CHECKED, the full size world's map or its hills are not here\n"); return; }
+    auto bank = std::make_shared<StampBank>(); bank->loadManifest(folder + "arden_stamps_manifest.json"); p.stampBank = bank;
+    TerrainModel was(p), now(p); NatureParams n; CHECK(natureOf("arden", n)); n.nearHills = 1.0; CHECK(n.flanks == 0.0); was.setNature(map, n); n.flanks = 1.0; now.setNature(map, n);
+    TerrainModel again(now);
+    const double R = p.radiusM;
+    const auto toward = [](double lat, double lon) { const double a = lat * kPi / 180.0, o = lon * kPi / 180.0; return Vec3d(std::cos(a) * std::cos(o), std::cos(a) * std::sin(o), std::sin(a)); };
+    // Valehaven and Port Meridian with their country, then what was judged good: latitude, longitude, km about it.
+    const double kept[][3] = {{-28.2438, 4.6784, 30.0}, {-30.5672, 3.4612, 30.0}, {28.8968, 100.6139, 16.9}, {7.21, -71.08, 3.9}, {-47.42, 108.05769, 4.9}, {21.55322, -59.77268, 5.9}, {-25.13049, 68.39966, 4.9}};
+    int other = 0;
+    for (const auto& k : kept) {
+        const Vec3d at = toward(k[0], k[1]), east = normalized(cross(Vec3d(0.0, 0.0, 1.0), at)), north = cross(at, east);
+        for (int i = 0; i < 500; ++i) {
+            const double out = k[2] * 1000.0 * std::sqrt((i + 0.5) / 500.0), turn = i * 2.399963;
+            const Vec3d d = normalized(at * R + (east * std::cos(turn) + north * std::sin(turn)) * out);
+            const TerrainSample a = was.sampleAt(d), b = now.sampleAt(d);
+            other += a.heightM != b.heightM || a.waterHeightM != b.waterHeightM;
+        }
+    }
+    int rivers = 0, dry = 0, level = 0, flooded = 0, land = 0, moved = 0, unlike = 0;
+    for (int k = 0; k < 60000; ++k) {
+        const double z = 1.0 - (k + 0.5) / 30000.0, turn = k * 2.399963, s = std::sqrt(1.0 - z * z);
+        const Vec3d d(s * std::cos(turn), s * std::sin(turn), z);
+        const TerrainSample a = was.sampleAt(d), b = now.sampleAt(d);
+        if (a.landness <= 0.0 && a.underWater()) { continue; }
+        ++land; moved += std::fabs(a.heightM - b.heightM) > 1.0;
+        if (k % 16 == 0) { unlike += again.heightAt(d) != b.heightM; }
+        if (a.underWater() && a.riverHalfM > 2.0 && a.riverMiddleM < 0.5 * a.riverHalfM) { ++rivers; dry += !b.underWater(); level += a.waterHeightM != b.waterHeightM; }
+        else if (!a.underWater() && b.underWater()) { ++flooded; }
+    }
+    std::printf("    hill country: %d of 3500 kept points moved; %d places in rivers, %d dry, %d at another level; %d of %d on land over a metre higher or lower, %d newly under water, %d answered otherwise the second time\n", other, rivers, dry, level, moved, land, flooded, unlike);
+    CHECK(other == 0); CHECK(rivers > 20); CHECK(dry == 0); CHECK(level == 0); CHECK(unlike == 0); CHECK(moved > land / 5); CHECK(flooded * 500 < land);
 }
 
 TEST(outcrops_stand_in_their_band_and_no_tree_in_them) {

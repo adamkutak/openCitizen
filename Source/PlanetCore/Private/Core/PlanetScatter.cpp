@@ -109,6 +109,9 @@ double wildWoods(const TerrainModel& terrain, const Vec3d& dir, const TerrainSam
         const double plain = (1.0 - hills) * (1.0 - smoothstep(12.0, 45.0, sample.heightM)) * (1.0 - valley), dry = 1.0 - smoothstep(0.43, 0.462, climate.moisture);
         site += kept * ((3.0 * std::max(0.0, 0.462 - climate.moisture) + dry * (0.18 * hills + 0.50 * valley)) * (1.0 - plain) - 0.30 * plain * dry);
     }
+    if (terrain.nature()->groves > 0.0 && site < 0.42 && fineM < 250.0 && slopeDeg < 14.0) {
+        if (const double grove = terrain.groveAt(dir) * (1.0 - smoothstep(80.0, 250.0, fineM)); grove > 0.0) { site = lerpd(site, 0.42, grove); }
+    }
     if (site < -0.75 && shares <= 0.0) { return 0.0; }
     const Landform form = terrain.landformAt(dir, std::max(fineM, 30.0)); // (young lava has no soil for a tree)
     site -= 1.6 * form.lava * (0.35 + 0.65 * form.fresh) + 1.2 * form.cone;

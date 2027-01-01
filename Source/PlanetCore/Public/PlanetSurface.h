@@ -59,6 +59,7 @@ PLANET_API double riverShare(const TerrainModel& terrain, const Vec3d& unitDir, 
 PLANET_API double standDrawAt(const TerrainModel& terrain, const Vec3d& unitDir);
 // How much more or less a wood hides here than one of full-grown trees; from afar, where a stand is less than a texel, their mean.
 PLANET_API double standCoverAt(const TerrainModel& terrain, const Vec3d& unitDir, double warmC, double moisture, double fineM);
+PLANET_API double standRoof(const TerrainModel& terrain, const Vec3d& unitDir, double warmC, double moisture, double cover);
 PLANET_API double canopyToneAt(const TerrainModel& terrain, const Vec3d& unitDir, double heightM, double fineM = 0.0);
 PLANET_API Vec3d canopyColour(double tone, double stand);
 // How much of what one sees is crowns, over a wood of this cover (0..1): the trees really planted, 52 a hectare where it is closed, each

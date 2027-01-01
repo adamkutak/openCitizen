@@ -25,6 +25,10 @@ PLANET_API const WoodHabit& habitOf(Wood wood);
 // How old the wood is at a place, 0 thicket .. 1 old stand; and the share of the trees that a gap in an old stand is short of, with what that is on average for its age.
 PLANET_API double standAgeAt(const TerrainModel& terrain, const Vec3d& unitDir);
 struct StandGap { double here = 0.0, usual = 0.0; };
+// The share of the ground that the crowns planted here hide, seen from above: from the chance of a tree, the climate, the age of the stand and its glades. By the numbers of scatterGroves, without
+// a tree being set. fineM: noise finer than that is not asked for, its mean counts.
+PLANET_API double plantedRoofAt(const TerrainModel& terrain, const Vec3d& unitDir, double cover, double temperatureC, double moisture, double slopeDeg, double bankM, double needles, double fineM);
+
 PLANET_API StandGap standGapAt(const TerrainModel& terrain, const Vec3d& unitDir, double age);
 
 struct StandTree {
@@ -55,7 +59,9 @@ constexpr double kStandNodeM = 200.0;
 // What the ground offers is the dearer half of the work, and neighbours read each other's edge: a caller that wants all nodes of a block
 // (those `shift` levels below it) judges it once and hands it on. The trees are the same either way.
 struct StandSites;
-PLANET_API std::shared_ptr<const StandSites> standSites(const TerrainModel& terrain, const NodeId& block, int shift);
+// every: 2 asks the land at every second point of the net and reads the rest in between, for a third of the work. Nearly all trees are the same then, some at a wood's edge are not: for woods
+// seen from half a mile and more, which are made anew before one comes near.
+PLANET_API std::shared_ptr<const StandSites> standSites(const TerrainModel& terrain, const NodeId& block, int shift, int every = 1);
 // (byNet: the same trees, their feet read from the net the place was judged on instead of asking the land once for every tree. Seen from half a mile that is the ground; near water and for
 // trunks that lie the land itself is asked. Two thirds of the work of a dense wood falls away.)
 PLANET_API void scatterStands(const TerrainModel& terrain, const NodeId& node, std::vector<StandTree>& out, const StandSites* sites = nullptr, bool byNet = false);

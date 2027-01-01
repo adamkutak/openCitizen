@@ -962,6 +962,44 @@ Vec3d Hydrology::bendForRivers(const Vec3d& unitDir) const {
     return normalized(unitDir * r + offset);
 }
 
+bool Hydrology::anyListedAt(const Vec3d& bent) const { if (Segments.empty()) { return false; } const size_t cell = static_cast<size_t>(cellIndex(bent)); return CellFirst[cell] != CellFirst[cell + 1]; }
+
+double Hydrology::riseFrom(const Vec3d& bent, double rise, double bluffM, double& outAwayM, double mattersBelowM) const {
+    double least = 1.0e9; outAwayM = 1.0e9;
+    double heights[400], outs[400]; int near = 0; uint32_t asked[251]; std::fill(asked, asked + 251, 0xffffffffu); // (where rivers meet there are more than a hundred short pieces about)
+    if (Segments.empty()) { return least; }
+    const Vec3d p = bent * Params.radiusM;
+    const int cell = cellIndex(bent);
+    int seen[9], count = 0;
+    for (int j = -1; j <= 1; ++j) { for (int i = -1; i <= 1; ++i) {
+        const int at = neighbor(cell, i, j);
+        if (at < 0 || std::find(seen, seen + count, at) != seen + count) { continue; }
+        seen[count++] = at;
+        for (uint32_t k = CellFirst[static_cast<size_t>(at)]; k < CellFirst[static_cast<size_t>(at) + 1]; ++k) {
+            const Segment& segment = Segments[CellSegments[k]];
+            // (The lists hold every river this near for certain, and no farther: beyond it none may count.)
+            const double sure = 1.1 * CellSizeM;
+            // (The lists of neighbouring cells name most rivers over and over: once is enough, or a river's share would jump where a cell ends.)
+            uint32_t& known = asked[CellSegments[k] % 251u];
+            if (known == CellSegments[k]) { continue; }
+            known = CellSegments[k];
+            // (Whose ground lies too high here to have a share is passed over before its loops are followed.)
+            double t = 0.0;
+            const double nearest = distanceToSegmentM(p, segment.a, segment.b, t) - (segment.swing < 0 ? 0.0 : 1.3 * static_cast<double>(std::max(Swings[static_cast<size_t>(segment.swing)].ampA, Swings[static_cast<size_t>(segment.swing)].ampB)));
+            if (nearest > sure || static_cast<double>(std::min(segment.waterA, segment.waterB)) + 1.5 + rise * (nearest - 2.2 * static_cast<double>(std::max(segment.halfWidthA, segment.halfWidthB)) - 28.0) > std::min(least, mattersBelowM) + 120.0) { continue; }
+            const double distance = distanceToCourseM(p, segment, t), half = lerpd(static_cast<double>(segment.halfWidthA), static_cast<double>(segment.halfWidthB), t);
+            if (distance >= sure) { continue; }
+            const double x = std::max(0.0, distance - 2.2 * half - 8.0), end = distance / sure, h = lerpd(static_cast<double>(segment.waterA), static_cast<double>(segment.waterB), t) + 1.5 + rise * (std::sqrt(x * x + 400.0) - 20.0) + bluffM * smoothstep(3.0, 14.0, half + 8.0 * smoothstep(1.2, 3.0, half)) * smoothstep(0.0, 1.0, x / (0.75 * bluffM + 14.0)) + 60.0 * std::pow(std::max(0.0, end - 0.55) / 0.45, 2.0) / std::max(1.0e-3, 1.0 - end);
+            least = std::min(least, h); if (near < 400) { heights[near] = h; outs[near++] = x; }
+        }
+    } }
+    // (Where one river's ground gives way to the next one's the distance must not leap: whatever asks for it would stand there as a step.)
+    double sum = 0.0, away = 0.0;
+    for (int k = 0; k < near; ++k) { double w = 1.0 - (heights[k] - least) / 120.0; if (w <= 0.0) { continue; } w *= w; w *= w; w *= w; sum += w; away += w * outs[k]; }
+    if (sum > 0.0) { outAwayM = away / sum; }
+    return least;
+}
+
 double Hydrology::bankWithinM(const Vec3d& unitDir, double withinM, double* lakeLevelM, double groundM) const {
     double best = withinM;
     if (!LakeFirst.empty()) { // (lakes are laid by the cells they fill: their shores lie half a cell from the outermost of them)
@@ -1047,9 +1085,19 @@ RiverSample Hydrology::riverAtBent(const Vec3d& unitDir, const Vec3d& bent, Vec3
                 shape.benchShare = std::max(shape.benchShare, smoothstep(3.0, 14.0, halfWidth) * (1.0 - smoothstep(0.5 * reachM, 0.92 * reachM, distance)));
                 shape.benchAt = std::min(shape.benchAt, distance / (2.4 * halfWidth + 60.0));
             }
+            {
+                constexpr double kFloor = 1.0;
+                if (kFloor > 0.0 && gorges && gorges->floors > 0.0 && halfWidth > 1.25) {
+                    // (In a gorge the old floor over the slot is meant. The slope behind the foot stands ever steeper, so that nothing is left of this where the river's reach ends.)
+                    const double cut = gorges ? gorges->cut * smoothstep(6.0, 40.0, level) * lerpd(1.0, smoothstep(2.5, 6.0, halfWidth), gorges->floors) : 0.0, old = cut * std::min(95.0, 26.0 + 1.5 * halfWidth + (gorges ? gorges->liftM : 0.0));
+                    const double wide = std::min(0.60 * reachM, std::max(3.0 * halfWidth, kFloor * gorges->broad * (16.0 * halfWidth - 20.0))), behind = distance - wide, base = level + old + 1.0 + 0.016 * distance + gorges->fanM * smoothstep(0.10, 1.1, distance / wide) + gorges->stepM * smoothstep(0.52, 0.60, distance / wide + 0.05 * gorges->swayM / 14.0), over = gorges->groundM - base;
+                    // (Land that stands on the floor's ground goes; behind it the slope comes down to its foot, no steeper than one in two unless the hill itself is.)
+                    if (over > 0.0) { result.openM = std::min(result.openM, -gorges->floors * over * (1.0 - std::min(1.0, std::max(saturate(lerpd(0.5, 2.6, gorges->wall * smoothstep(25.0, 70.0, over)) * behind / over), smoothstep(0.0, reachM - wide, behind))))); }
+                }
+            }
             clear = std::min(clear, smoothstep(1.3 * halfWidth + 6.0, 2.6 * halfWidth + 30.0, distance));
             if (gorges && gorges->cut > 0.0) {
-                const double cut = gorges->cut * smoothstep(6.0, 40.0, level);
+                const double cut = gorges->cut * smoothstep(6.0, 40.0, level) * lerpd(1.0, smoothstep(2.5, 6.0, halfWidth), gorges->floors); // (a brook saws no slot)
                 const double deep = cut * std::min(95.0, 26.0 + 1.5 * halfWidth + gorges->liftM);
                 const double x = distance - 1.45 * halfWidth - gorges->swayM;
                 const double face = x - gorges->jointsM * (1.0 - smoothstep(0.16 * deep + 6.0, 0.16 * deep + 16.0, x));
@@ -1094,6 +1142,7 @@ RiverSample Hydrology::riverAtBent(const Vec3d& unitDir, const Vec3d& bent, Vec3
         none.floorM = floor;
         none.bankM = bank;
         none.layM = lay;
+        none.openM = result.openM;
         none.room = result.clear;
         return none;
     }

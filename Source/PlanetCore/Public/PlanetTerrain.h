@@ -19,6 +19,7 @@
 #include "PlanetHydrology.h"
 #include "PlanetDunes.h"
 #include "PlanetNature.h"
+#include "PlanetBank.h"
 #include "PlanetRim.h"
 #include "PlanetYards.h"
 #include "PlanetStamps.h"
@@ -201,6 +202,7 @@ struct TerrainSample {
     // Open country only: the nearest river's middle and half width, also where it is too narrow to be shaped.
     double riverMiddleM = 1.0e9, riverHalfM = 0.0, riverPlainHalfM = 0.0; // (plain: without its small wideness and narrowness, by which mesh and picture share the water)
     double riverBar = 0.0; // 0..1: the inside of a river's loop, where it lays down its sand
+    double bankShare = 0.0; // 0..1: the laid bank under a city's quay walls (PlanetBank.h); 0 everywhere else
     // How far the nearest bank is, also where the river's own ground has ended (riverDistanceM stops there at once).
     double bankM() const { return riverHalfM > 0.0 && riverMiddleM - riverHalfM < riverDistanceM ? (riverMiddleM > riverHalfM ? riverMiddleM - riverHalfM : 0.0) : riverDistanceM; }
 
@@ -255,12 +257,14 @@ enum class ESiteGradeMode : uint8_t {
 
 // What single landforms make a place of (PlanetLandforms.inl), each 0..1.
 struct Landform {
+    double flanked = 0.0, calmSlope = 0.0; // in: see TerrainModel::Land, and how steep the ground is as a whole
     double lava = 0.0, fresh = 0.0; // a lava sheet, and how young it (or the cone) is
     double hue = 0.0;               // how young its colour is, the border between ages drawn wide (NatureParams::lavaTone)
     double pocket = 0.5;            // on a lava sheet: 0 on the backs of its humps and slabs .. 1 in the cracks and hollows between them, where dust and water gather
     double cone = 0.0;
     double crater = 0.0;            // ground thrown out by a young crater
     double yardang = 0.0, tor = 0.0;
+    double mesa = 0.0;              // on what is left of an old tableland, its wall and the upper rubble (NatureParams::outliers)
     double cinders = 0.0;           // of the cone's share, what is still loose and bare: scrub climbs old cones from the foot
     double wash = 0.0;              // the bed of a dry storm track across a plain
     double mound = 0.0;             // small heaps of blown sand and soil that dry scrub has caught about its feet
@@ -335,6 +339,11 @@ public:
     const NatureMap* natureMap() const; // null without a baked country
     bool lacksDunes() const; // its country asks for the simulated dunes, and their file was not there
     DuneLie dunesLieAt(const Vec3d& unitDir, double sandM, double minWavelengthM) const; // (nothing where dunes are not of the simulated kind)
+    // How much of what may grow at a place of the desert finds hold there: 1 firm ground .. 0 moving sand (NatureParams::duneLife). In a sand sea the plants keep to its hollows, where
+    // the slopes round them shed what rain falls, in companies with bare sand between.
+    double duneRoomAt(const Vec3d& unitDir, double sandM, double slopeDeg) const;
+    // A small wood on an open plain, at the place of its neighbourhood where water gathers and drawn out along it: 0 .. 1 in its heart (NatureParams::groves).
+    double groveAt(const Vec3d& unitDir) const;
     double woodedAt(const Vec3d& unitDir, const NatureSample& map) const; // 0..1: trees stand here, by their greater shapes (the ground's own guess)
     Landform landformAt(const Vec3d& unitDir, double minWavelengthM = 0.0) const;
     // The river here, whichever land it belongs to, with its current (m/s) and the slope of its surface.
@@ -414,6 +423,7 @@ public:
         std::vector<uint8_t> weights;  // optional gridW * gridH blend weights [0..255]; empty => radial falloff
         std::shared_ptr<const YardGrading> yards;
         std::shared_ptr<const RimStrip> rim; // the land along its outermost floors
+        std::shared_ptr<const BankStrip> bank; // the river bank under its quay walls
     };
 
     struct Site {
@@ -468,6 +478,9 @@ private:
         double mountain = 0.0;
         double range = 0.0; // 0 outside mountain belts .. 1 deep inside one; smooth, unlike mountain
         double roughness = 0.0;
+        double within6 = -1.0; // how rugged the map is over 6 km, where it was asked
+        double sheer = 0.0;   // walls of the high country, kept from that
+        double flanked = 0.0; // hill country whose slopes rise from its valleys' beds
         double strand = 0.0; // ground that the tide has smoothed
         float flowMask = 0.0f;
         float talusMask = 0.0f;
@@ -485,7 +498,7 @@ private:
     double canyonRegion(const Vec3d& dir, const NatureSample& m) const;
     double landformsAt(const Vec3d& unitDir, const NatureSample& map, double minWavelengthM, Landform& what) const;
     // groundM: the same point in metres, as the land it stands on reads its noise.
-    void gradeSites(const Vec3d& unitDir, const Vec3d& groundM, double& heightM, double& siteKeep, bool& inPit) const;
+    void gradeSites(const Vec3d& unitDir, const Vec3d& groundM, double& heightM, double& siteKeep, bool& inPit, double& bankShare) const;
     TerrainSample sampleWhole(const Vec3d& unitDir, double minWavelengthM, bool drawn) const;
     TerrainSample sampleBuilt(const Vec3d& unitDir, double minWavelengthM, bool drawn = false) const;
     // The land of this globe before any country was baked, with the sites of `graded` levelled into it at `gradeDir`.

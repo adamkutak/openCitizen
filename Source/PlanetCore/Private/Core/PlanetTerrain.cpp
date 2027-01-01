@@ -2092,7 +2092,7 @@ double TerrainModel::riverPresenceAt(const Vec3d& unitDir) const {
 }
 
 // Ground made level for something built on it. Leaves in siteKeep how much of the wild ground remains.
-void TerrainModel::gradeSites(const Vec3d& unitDir, const Vec3d& groundM, double& height, double& siteKeep, bool& inPit) const {
+void TerrainModel::gradeSites(const Vec3d& unitDir, const Vec3d& groundM, double& height, double& siteKeep, bool& inPit, double& bankShare) const {
     const TerrainParams& p = Params;
     const double r = p.radiusM;
     for (const Site& site : Sites) {
@@ -2216,6 +2216,7 @@ void TerrainModel::gradeSites(const Vec3d& unitDir, const Vec3d& groundM, double
                     }
                 }
                 if (tf.rim) { height = tf.rim->raise(e, n, site.heightM + curvM, height); }
+                if (tf.bank) { height = tf.bank->lay(e, n, height, siteKeep, &bankShare); }
                 if (!site.padPatches.empty()) {
                     applyPadPatches(site.padPatches);
                 }
@@ -2418,7 +2419,7 @@ TerrainSample TerrainModel::sampleOlder(const Vec3d& unitDir, double minWaveleng
     // Ground made level for something built on it.
     double siteKeep = 1.0;
     bool inPit = false;
-    graded.gradeSites(gradeDir, unitDir * r, height, siteKeep, inPit);
+    graded.gradeSites(gradeDir, unitDir * r, height, siteKeep, inPit, s.bankShare);
 
     s.heightM = height;
     if (inPit) {

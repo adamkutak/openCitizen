@@ -21,6 +21,7 @@ class UProceduralMeshComponent;
 class UStaticMesh;
 class UTexture2D;
 struct FPlanetStream;
+struct FTreeFoot;
 
 /** High-level visual and geological archetype of a landable planet or moon. */
 enum class EPlanetArchetype : uint8
@@ -478,6 +479,7 @@ private:
 	FVector CaravanForward = FVector::ZeroVector;
 	FVector CaravanAcross = FVector::ZeroVector;
 	TSet<uint64> WantedChunks;
+	TSet<uint64> StepChunks;       // (-LightSteps) of those, the ones that finer ones will take the place of
 	TSet<uint64> PendingChunks;
 	TSet<uint64> DraftChunks;      // built with pictures of half the fineness
 	TSet<uint64> CoarseChunks;     // of those, the ones whose mesh is coarse too
@@ -495,7 +497,28 @@ private:
 	TMap<uint64, double> CoarseSince; // when each of them was put up
 	TSet<uint64> SharpeningChunks; // the ones a worker is making finer now
 	void SharpenPatches(int32 Hands, bool bSeenOnly = false);
+	void RefineRelief(); // (-FineRelief)
+	void TellFine() const;
+	TMap<uint64, int32> FineChunks; // (-FineRelief) points to a side of a tile's finer picture of slopes
+	TSet<uint64> RefiningChunks;    // and the ones being made
 	void TraceTerrainCoverage(const planet::Vec3d& Eye, double AltitudeM) const;
+	// -SeatedWoods (PlanetSeats.inl): trees stand on the land as it is drawn, and go with it.
+	bool DrawnLandAt(int32 Face, double U, double V, uint64& TileKey, float& HeightM) const;
+	float SeatOf(const planet::NodeId& Node, const planet::NodeBounds& Box, const FTreeFoot& Foot, uint64& Tile, float Else) const;
+	double FootAwayM(const planet::NodeId& Node, const planet::NodeBounds& Box, const FTreeFoot& Foot, float Off) const;
+	bool SeatSquare(uint64 Key, double Slack);
+	// -LateWoods (PlanetLateWoods.inl): no tree springs up before the eyes of somebody who stands there.
+	bool HoldsLateTrees() const;
+	bool TreeInSight(const FVector& FootCm, double HighCm, double WideCm) const;
+	int32 HoldLateTrees(UHierarchicalInstancedStaticMeshComponent& Trees, const FVector& OriginCm, TArray<FTransform>& Transforms);
+	void HoldLatePosts(UHierarchicalInstancedStaticMeshComponent& Posts);
+	void LetLateTreesIn();
+	bool ViewLacksLand() const;
+	bool bWoodsAhead = false; // in flight, and no tree is missing for three kilometres ahead // somewhere in front of the eye, up to nine kilometres out, no land is drawn at all
+	void SeatWoods(TConstArrayView<uint64> Changed);
+	void SeatDueWoods();
+	void UnseatWood(const UHierarchicalInstancedStaticMeshComponent* Of);
+	void TellWoodTimes();
 public:
 	/** Adds to a file which tiles are shown and which cells of trees stand, seen from here (SpacePlanetFlight, -SeenLog). */
 	void WriteSeen(const FString& File, const planet::Vec3d& Eye, const planet::Vec3d& Look, int32 Leg, double Seconds) const;

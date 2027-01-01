@@ -81,7 +81,7 @@ void scatterLowPlants(const TerrainModel& terrain, const NodeId& node, LowPlant 
             const NatureSample n = terrain.natureAt(dir, 0.0);
             const Landform form = terrain.landformAt(dir, 2.0);
             const double open = (1.0 - std::max(form.lava, 0.7 * form.cone)) * (1.0 - smoothstep(14.0, 27.0, slope));
-            const double wash = smoothstep(0.30, 0.58, n.flow), sand = smoothstep(0.1, 1.2, n.sandM), deep = smoothstep(2.0, 7.0, n.sandM);
+            const double wash = smoothstep(0.30, 0.58, n.flow), sand = smoothstep(0.1, 1.2, n.sandM), deep = terrain.nature()->duneLife > 0.0 ? 1.0 - std::max(1.0 - smoothstep(2.0, 7.0, n.sandM), terrain.duneRoomAt(dir, n.sandM, slope)) : smoothstep(2.0, 7.0, n.sandM);
             const double heap = smoothstep(0.08, 0.40, form.mound); // (each on the heap of sand it has caught, the plain between them left to the stones)
             share = plant == LowPlant::Greasewood ? open * (1.0 - deep) * std::max((0.05 + 0.62 * wash + 0.22 * n.alluvium) * (0.35 + 0.65 * clump), 0.75 * heap)
                                                   : open * (0.04 + 0.50 * sand + 0.25 * wash) * (1.0 - deep) * clump;

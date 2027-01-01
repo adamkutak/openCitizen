@@ -383,6 +383,8 @@ namespace CountryGround
 		if (bFirst) { KeepWhole(Ground); }
 		static const bool bRunning = FParse::Param(FCommandLine::Get(), TEXT("RunningWater")); // (rain running off the slopes and pools that grow)
 		Ground->SetScalarParameterValue(TEXT("Running"), bRunning ? 1.f : 0.f);
+		static const bool bPriorPools = FParse::Param(FCommandLine::Get(), TEXT("PriorPools")); // (puddles on slopes and mounds, as they lay until 31 December)
+		Ground->SetScalarParameterValue(TEXT("LevelPools"), bPriorPools ? 0.f : 1.f);
 		static const bool bWoods = !FParse::Param(FCommandLine::Get(), TEXT("PriorWoodFloor")); // (humus, needles and moss under the trees, on whatever ground they stand)
 		Ground->SetScalarParameterValue(TEXT("Humus"), bWoods ? 1.f : 0.f);
 		Ground->SetScalarParameterValue(TEXT("CountryTexels"), float(Patch.CountrySize));
@@ -440,6 +442,30 @@ namespace CountryGround
 		}();
 		Ground->SetVectorParameterValue(TEXT("NearTone"), Near);
 		Ground->SetScalarParameterValue(TEXT("NearRound"), Near.A);
+		// (-NeedleTone: painted conifers in the olive of the planted ones; -NeedleTone=r,g,b: other values. Seen on 31 December from 300 and 1,500 m, and c21high unchanged: on; -PriorNeedleTone: as before.)
+		static const FLinearColor Needle = []()
+		{
+			FString Text; TArray<FString> Parts;
+			if (FParse::Value(FCommandLine::Get(), TEXT("-NeedleTone="), Text, false) && Text.ParseIntoArray(Parts, TEXT(",")) == 3) { return FLinearColor(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), FCString::Atof(*Parts[2])); }
+			return !FParse::Param(FCommandLine::Get(), TEXT("PriorNeedleTone")) ? FLinearColor(1.12f, .83f, 1.02f) : FLinearColor(1.f, 1.f, 1.f);
+		}();
+		Ground->SetVectorParameterValue(TEXT("NeedleTone"), Needle);
+		// (-RockFace: steep bare rock on a living world has clefts, broken ledges and joints; -RockFace=form,dark,green: other strengths. A dry world has its own cliffs. Until seen.)
+		static const FLinearColor RockFace = []()
+		{
+			FString Text; TArray<FString> Parts;
+			if (FParse::Value(FCommandLine::Get(), TEXT("-RockFace="), Text, false) && Text.ParseIntoArray(Parts, TEXT(",")) == 3) { return FLinearColor(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), FCString::Atof(*Parts[2])); }
+			return FParse::Param(FCommandLine::Get(), TEXT("RockFace")) ? FLinearColor(.55f, .45f, .6f) : FLinearColor(0.f, 0.f, 0.f);
+		}();
+		Ground->SetVectorParameterValue(TEXT("RockFace"), World != EPlanetArchetype::Desert ? RockFace : FLinearColor(0.f, 0.f, 0.f));
+		// (-SandBeds: the wind's ripples on open sand from the feet to the next dune, Tools/planet/sand_beds.hlsl; -SandBeds=form,tone: other strengths. Until seen.)
+		static const FLinearColor SandBeds = []()
+		{
+			FString Text; TArray<FString> Parts;
+			if (FParse::Value(FCommandLine::Get(), TEXT("-SandBeds="), Text, false) && Text.ParseIntoArray(Parts, TEXT(",")) == 2) { return FLinearColor(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), 0.f); }
+			return FParse::Param(FCommandLine::Get(), TEXT("SandBeds")) ? FLinearColor(1.f, .10f, 0.f) : FLinearColor(0.f, 0.f, 0.f);
+		}();
+		Ground->SetVectorParameterValue(TEXT("SandBeds"), World == EPlanetArchetype::Desert ? SandBeds : FLinearColor(0.f, 0.f, 0.f));
 		// (-ClosedWoods: from near too a painted wood is as closed and as dark as the planted one. Until judged by itself.)
 		// (-StoodWoods, with it: painted crowns that stand, lit and shaded each by itself, Tools/planet/stood_crowns.hlsl. Not seen in the game yet.)
 		static const float Closed = !PlanetUnreal::Bundled(TEXT("ClosedWoods")) ? 0.f : FParse::Param(FCommandLine::Get(), TEXT("StoodWoods")) ? 2.f : FParse::Param(FCommandLine::Get(), TEXT("PriorPaintedAges")) ? 1.f : 1.25f; // (over 1.1: young wood is dense too, seen aslant)
@@ -489,7 +515,7 @@ namespace CountryGround
 		}();
 		Ground->SetVectorParameterValue(TEXT("FieldGrain"), Grain.Key); Ground->SetVectorParameterValue(TEXT("GrainHue"), Grain.Value); Ground->SetVectorParameterValue(TEXT("FieldLight"), FieldLight);
 		static const float Frays = []() { float V = 0.f; FParse::Value(FCommandLine::Get(), TEXT("-SnowFray="), V); return FMath::Clamp(V, 0.f, 1.5f); }(); // (country_ground.hlsl; until seen)
-		static const float WallWays = FParse::Param(FCommandLine::Get(), TEXT("WallWays")) ? 1.f : 0.f; // (rock laid from four sides, not two; until seen)
+		static const float WallWays = FParse::Param(FCommandLine::Get(), TEXT("WallWays")) || FParse::Param(FCommandLine::Get(), TEXT("RockFace")) ? 1.f : 0.f; // (rock laid from four sides, not two: a face that looks at a corner of the grid had its scan drawn out to nearly twice its length, aslant; until seen)
 		static const FLinearColor CrownLight = []() { FString V; TArray<FString> N; FParse::Value(FCommandLine::Get(), TEXT("-CrownLight="), V, false); V.ParseIntoArray(N, TEXT(",")); return N.Num() == 3 ? FLinearColor(FCString::Atof(*N[0]), FCString::Atof(*N[1]), FCString::Atof(*N[2])) : FLinearColor(0.f, 0.f, 0.f); }(); // (until seen)
 		Ground->SetVectorParameterValue(TEXT("CrownLight"), CrownLight);
 		Ground->SetVectorParameterValue(TEXT("Cures"), FLinearColor(Frays, WallWays, FParse::Param(FCommandLine::Get(), TEXT("SnowWoods")) ? 1.f : 0.f));
