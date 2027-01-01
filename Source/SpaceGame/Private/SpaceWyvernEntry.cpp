@@ -157,7 +157,7 @@ void FSpaceWyvernEntry::Tick(const ASpaceShip& Ship, const double Dt, bool bInsi
 	const auto* Viewer = World ? World->GetFirstPlayerController() : nullptr;
 	if (Ship.HasPilot() && Viewer && Viewer->PlayerCameraManager && Viewer->GetViewTarget()!=&Ship)
 	{
-		bInside = Ship.IsInCabin(Viewer->PlayerCameraManager->GetCameraLocation());
+		bInside = Ship.IsInCabin(Ship.RidingLens(Viewer->PlayerCameraManager->GetCameraLocation()));
 	}
 	const auto* Realm = World ? World->GetAuthGameMode<ASpaceGameMode>() : nullptr;
 	const FVector Up = Ship.Body() ? Ship.Body()->UpAt(Ship.GetActorLocation()) : FVector::UpVector;

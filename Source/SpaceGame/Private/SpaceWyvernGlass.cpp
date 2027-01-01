@@ -170,7 +170,7 @@ void FSpaceWyvernGlass::Tick(const ASpaceShip& Ship, UMaterialInstanceDynamic& L
 		const auto* Viewer = Ship.GetWorld()->GetFirstPlayerController();
 		if (Viewer && Viewer->PlayerCameraManager && Viewer->GetViewTarget()!=&Ship)
 		{
-			bInside = Ship.IsInCabin(Viewer->PlayerCameraManager->GetCameraLocation());
+			bInside = Ship.IsInCabin(Ship.RidingLens(Viewer->PlayerCameraManager->GetCameraLocation()));
 		}
 	}
 	const FVector Sun = Realm ? PlanetUnreal::Direction(planet::normalized(Realm->SunPlace()-PlanetUnreal::ToPlanetPosition(Place))) : Up;

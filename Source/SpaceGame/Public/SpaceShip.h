@@ -178,6 +178,11 @@ public:
 
 	/** Whether a point in the world is inside the cabin or cockpit. */
 	bool IsInCabin(const FVector& WorldCm) const;
+	/**
+	 * Where the picture's eye is now, if it rides along: the camera is placed after she has moved, so what it gives while she ticks is
+	 * its place of the last picture, 35 m behind at 600 m/s. (Only while she ticks. -PriorLensPlace: as it was.)
+	 */
+	FVector RidingLens(const FVector& LensCm) const;
 	/** In a room with no daylight of its own: not the flight deck, and not the hold while the ramp is down. */
 	bool IsBelowDecks(const FVector& WorldCm) const;
 
@@ -1385,6 +1390,10 @@ private:
 	void DestroyCockpitMfds();
 	void RefreshCockpitMfdTelemetry();
 	FVector ResolveMfdViewerWorldCm() const;
+	/** Where she stood for the last picture, noted once its camera is placed: whoever moves her before she ticks (a take, a landing) does not change that. */
+	TOptional<FTransform> LastPicturePose;
+	FDelegateHandle PictureTaken;
+	void KeepPicturePose(UWorld* Of, ELevelTick Kind, float Dt);
 	void ResetCockpitInput();
 	void TickCockpitInput(const FCommands& Commands, double Dt);
 	int32 FocusedMfdSlot = INDEX_NONE;

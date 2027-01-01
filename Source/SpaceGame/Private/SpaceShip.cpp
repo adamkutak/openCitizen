@@ -186,7 +186,7 @@ namespace
 			{
 				if (PC->PlayerCameraManager)
 				{
-					ViewerWorldCm = PC->PlayerCameraManager->GetCameraLocation();
+					ViewerWorldCm = ShipActor->RidingLens(PC->PlayerCameraManager->GetCameraLocation());
 				}
 				else if (const APawn* ViewPawn = PC->GetPawn())
 				{
@@ -729,6 +729,17 @@ bool ASpaceShip::IsInCabin(const FVector& WorldCm) const
 	const double T = FMath::Clamp((Kind.DoorM.X - Local.X) / Run, 0.0, 1.0);
 	const double Height = Local.Z - FMath::Lerp(Kind.DoorM.Z, Toe.Z, T);
 	return Height > -0.18 && Height < 2.55;
+}
+
+void ASpaceShip::KeepPicturePose(UWorld* Of, ELevelTick, float)
+{
+	if (Of == GetWorld()) { LastPicturePose = GetActorTransform(); }
+}
+
+FVector ASpaceShip::RidingLens(const FVector& LensCm) const
+{
+	static const bool bPrior = FParse::Param(FCommandLine::Get(), TEXT("PriorLensPlace"));
+	return bPrior || !LastPicturePose ? LensCm : GetActorTransform().TransformPosition(LastPicturePose->InverseTransformPosition(LensCm));
 }
 
 bool ASpaceShip::IsBySeat(const FVector& WorldCm) const
@@ -1473,6 +1484,7 @@ void ASpaceShip::TickAlarm(const double Dt)
 void ASpaceShip::Tick(const float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (!PictureTaken.IsValid()) { PictureTaken = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &ASpaceShip::KeepPicturePose); }
 	if (!bShipAuthGameModePrereqAdded)
 	{
 		if (AGameModeBase* AuthGM = GetWorld() ? GetWorld()->GetAuthGameMode() : nullptr)
@@ -4947,7 +4959,7 @@ FVector ASpaceShip::ResolveMfdViewerWorldCm() const
 		{
 			if (PC->PlayerCameraManager)
 			{
-				return PC->PlayerCameraManager->GetCameraLocation();
+				return RidingLens(PC->PlayerCameraManager->GetCameraLocation());
 			}
 			if (const APawn* PlayerPawn = PC->GetPawn())
 			{
