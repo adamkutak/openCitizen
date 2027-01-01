@@ -5010,6 +5010,14 @@ namespace
 
 	#include "SpaceBodyPose.inl"
 
+	// A motion goes by the time that went by. Some people ten metres off were looked at twice in three frames and told that none had passed and then all of it: the
+	// stride stood still and leapt by turns, and with no time passed a stop or a turn they were in was given up and taken up again (-PriorEvenClock).
+	static float ByTheClock(const float Told, const double Since, const bool bPlayer)
+	{
+		static const bool bPrior = FParse::Param(FCommandLine::Get(), TEXT("PriorEvenClock"));
+		return bPrior || bPlayer || !(Since > 1.e-4 && Since < .35) ? Told : static_cast<float>(Since);
+	}
+
 	struct FSpaceAnimProxy : public FAnimInstanceProxy
 	{
 		struct FPilotTravel
@@ -5294,6 +5302,7 @@ namespace
 			FAnimInstanceProxy::PreUpdate(InAnimInstance, DeltaSeconds);
 			USpaceAnimInstance* Owner = CastChecked<USpaceAnimInstance>(InAnimInstance);
 			OwnerAnimObject = Owner;
+			DeltaSeconds = ByTheClock(DeltaSeconds, (InAnimInstance->GetWorld() ? InAnimInstance->GetWorld()->GetTimeSeconds() : 0.)-LookedAt, Owner->bIsPlayerControlled);
 			LastDeltaSeconds = FMath::Clamp(DeltaSeconds, 0.0f, 0.05f);
 			TrueDeltaSeconds = FMath::Clamp(DeltaSeconds, 0.f, .35f); // (somebody far off is only looked at every few frames)
 			{
@@ -7081,6 +7090,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					const uint32 Manner = static_cast<uint32>(SmartParams.Overlay) | static_cast<uint32>(SmartParams.EffectiveStance) << 8 | (SmartParams.bWeaponInHandR ? 1u : 0u) << 16 | (Kneeling > .5f ? 1u : 0u) << 17;
 					Now.LooksUp = FMath::Max(bHasLookTarget ? FMath::RadiansToDegrees(DampedPitch) : 0.f, Daily.bOn && Daily.Shown.Act == SpaceDaily::EAct::WatchSky ? 30.f*static_cast<float>(Daily.Weight) : 0.f); // (they watch the sky for a ship that is there)
 					Now.bCarriesOn = CarriesOn(); Now.bCut = bMotionCut || Manner != LastManner || LastShownClip != CurrentMatchedClip;
+					// (A motion begins once. Somebody ten metres off was told so at every look for a second and a half, through the whole of a stop: each foot flew on along its swing,
+					// half a metre past where it was due and 30 cm to the side, and the hips sank after them.)
+					if (const bool bAgain = Now.bCut && CutBefore(Now.Clip); Now.bCut)
+					{
+						if (bAgain && SpaceBodyTape::On() && CutRow == 1) { UE_LOG(LogTemp, Display, TEXT("[cut] frame %llu person %u told again (%s): motion %d manner %d clip %d, fade %.3f, posture %d, looks %d, given %d, step %.3f"), static_cast<uint64>(GFrameCounter), BodyLast.Who, *GetNameSafe(Now.Clip), bMotionCut, Manner != LastManner, LastShownClip != CurrentMatchedClip, SmartParams.Transition.Crossfade, SmartParams.Posture.Started, Looks, SmartParams.bGiven, LastDeltaSeconds); }
+						++CutRow; CutOf = Now.Clip; Now.bCut = !bAgain;
+					}
+					else { CutRow = 0; }
 					LastManner = Manner; LastShownClip = CurrentMatchedClip; bMotionCut = false;
 					BodyLast.Apply(Output.Pose, EffectiveSmartParams, Daily, Now);
 					static const bool bPriorDrawn = FParse::Param(FCommandLine::Get(), TEXT("PriorUpAnew"));
@@ -7201,6 +7218,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			return !bPrior && bMetaHumanActive && !(SmartParams.bOwnEyes && (bPriorOwn || (bPriorGun && SmartParams.bWeaponInHandR)));
 		}
 		bool bMotionCut = false;
+		int32 CutRow = 0; const UAnimSequence* CutOf = nullptr; // (told of a new motion so many looks running, and which)
+		bool CutBefore(const UAnimSequence* Clip) const { static const bool bPrior = FParse::Param(FCommandLine::Get(), TEXT("PriorCutAgain")); return !bPrior && CutRow > 0 && CutOf == Clip; }
 		const UAnimSequence* LastGiven = nullptr;
 		void TakeGiven(const UAnimSequence* Clip) { SmartParams.bGiven = Clip != nullptr; if (Clip != LastGiven) { LastGiven = Clip; bMotionCut = true; } }
 		uint32 LastManner = 0;
@@ -9036,10 +9055,20 @@ namespace
 	}
 }
 
-void USpaceAnimInstance::NativeUpdateAnimation(const float DeltaSeconds)
+void USpaceAnimInstance::NativeUpdateAnimation(const float ToldSeconds)
 {
 	const FSpaceFightCost::FScope Cost(FSpaceFightCost::Anim);
 	TRACE_CPUPROFILER_EVENT_SCOPE(SpaceMotion);
+	const double AtSeconds = GetWorld() ? GetWorld()->GetTimeSeconds() : 0., SinceChosen = AtSeconds-ChoseAt;
+	const float DeltaSeconds = ByTheClock(ToldSeconds, SinceChosen, bIsPlayerControlled);
+	ChoseAt = AtSeconds;
+	if (static int32 Lines = 0; SpaceBodyTape::On() && Lines < 400 && FMath::Abs(DeltaSeconds-ToldSeconds) > .004f && GetSkelMeshComponent())
+	{
+		++Lines;
+		const USkeletalMeshComponent& Drawn = *GetSkelMeshComponent();
+		UE_LOG(LogTemp, Display, TEXT("[clock] frame %llu person %u told %.3f went %.3f, tick every %.3f, by rate %d (%d, skips %d, adds %.3f)"), static_cast<uint64>(GFrameCounter), GetOwningActor() ? GetOwningActor()->GetUniqueID() : 0u, ToldSeconds, SinceChosen,
+			Drawn.GetComponentTickInterval(), Drawn.bEnableUpdateRateOptimizations, Drawn.AnimUpdateRateParams ? Drawn.AnimUpdateRateParams->UpdateRate : 0, Drawn.AnimUpdateRateParams && Drawn.AnimUpdateRateParams->ShouldSkipUpdate(), Drawn.AnimUpdateRateParams ? Drawn.AnimUpdateRateParams->GetTimeAdjustment() : 0.f);
+	}
 	Super::NativeUpdateAnimation(DeltaSeconds);
 	ShowMagazine(DeltaSeconds);
 	static const bool bPriorOnTheSpot = FParse::Param(FCommandLine::Get(), TEXT("PriorOnTheSpot"));

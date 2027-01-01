@@ -207,6 +207,7 @@ public:
 	// How far they still have to come round to where they want to face, rad, and how long they have stood since they last walked (SpaceBodyLittle.h).
 	uint64 RoundFrame = 0;
 	double RoundLeft = 0., StoodFor = 9.;
+	double ChoseAt = -10.; // when what they do was last chosen: the next choice goes by the time since then, whatever it is told
 	SpaceBody::FLittle Little;
 	// Somebody who stands takes one step over to a place beside them: how far they were moved for it since the last picture, and what is still to go (FSpaceBodySteps::Over).
 	uint64 OverFrame = 0;

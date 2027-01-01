@@ -364,7 +364,7 @@ class TestMotionMatchingCppContracts(unittest.TestCase):
 
         # 5. Clang 20 -Wshadow hygiene & balanced braces/parens on all touched C++ files
         update_m = re.search(
-            r"void USpaceAnimInstance::NativeUpdateAnimation\(const float DeltaSeconds\)\s*\{(.*)\Z",
+            r"void USpaceAnimInstance::NativeUpdateAnimation\(const float \w+\)\s*\{(.*)\Z",
             cpp,
             re.DOTALL,
         )
