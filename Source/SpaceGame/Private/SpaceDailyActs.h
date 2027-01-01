@@ -1104,7 +1104,7 @@ namespace SpaceDaily
 			At(EAct::TrayAside).PlaceL = {-43.,0.,0.};
 			At(EAct::PlateTake).RestL = At(EAct::PlateTake).RestR = true;
 			At(EAct::PlateTake).PlaceR = At(EAct::PlateSet).PlaceR = {13.,4.,0.}; At(EAct::PlateTake).PlaceL = At(EAct::PlateSet).PlaceL = {-13.,4.,0.};
-			for (const EAct Id : {EAct::RestBag, EAct::RestToolbox}) { At(Id).RestR = true; At(Id).PlaceR = {31.,12.,0.}; }
+			for (const EAct Id : {EAct::RestBag, EAct::RestToolbox}) { At(Id).RestR = true; At(Id).PlaceR = {40.,12.,0.}; } // (clear of the knee they squat with, which is 29 to 33 out)
 			At(EAct::PolishRow).RestL = true; At(EAct::PolishRow).PlaceL = {-19.,9.,0.};
 			At(EAct::ShelfSort).PlaceR = {6.5,9.,0.}; At(EAct::ShelfSort).PlaceL = {-6.5,9.,0.};
 			At(EAct::CookPan).Second = EItem::Hob; At(EAct::CookPan).PlaceSecond = {-5.,8.,0.};
