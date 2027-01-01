@@ -16,6 +16,7 @@ namespace SpaceBody
 		bool bSetsOff = true;        // (-PriorSetOff)
 		bool bLowStep = true;        // (-PriorHighStep)
 		bool bLeads = true;          // (-PriorCoverFeet)
+		bool bEvenSwing = true;      // (-PriorEvenSwing)
 		bool bAgain = false;         // the same frame once more, with a new body in the old one's stance: it has got nowhere meanwhile, and its feet may be a whole step out
 
 		bool bTake = false;          // a captured take of steps plays: what is left over comes in with the performer's own steps, not with one more of ours (-TakeFeet)
@@ -76,7 +77,8 @@ namespace SpaceBody
 				if (bLeaps)
 				{
 					// (Where it is, or where its swing was taking it.)
-					FV Swing = F.bDown ? FV{} : F.Speed.Capped(500.);
+					FV Swing = F.bDown ? FV{} : (bEvenSwing && F.Looks > 1 && F.Before.Size() < F.Speed.Size() ? F.Before : F.Speed).Capped(500.);
+					// (The smaller of its last two speeds. One picture in which a lock let go of the foot read as 500 cm/s, and over the longer gap after it the foot flew 25 cm past its stride.)
 					if (bLowStep) { Swing = Swing-Up*std::max(0., Swing.Dot(Up)); } // (it was on its way up: once the next motion has it, only that lifts it)
 					const FV Now = F.At+Swing*Dt;
 					F.Off = Now-Due; F.Turn = (F.Turned*DueTurn.Inv()).Unit().Vec(); F.Drift = F.Spin = {};
@@ -131,7 +133,7 @@ namespace SpaceBody
 				// (What is left over of the old height comes on top of a foot that is lifted anyway, and a small step went up to the knee: it lifts nothing by itself.)
 				if (const double Lift = F.Off.Dot(Up); bLowStep && Lift > 0.) { F.Off = F.Off-Up*(Lift-std::clamp((F.At-Body.T).Dot(Up)-Tall, 0., Lift)); }
 				const FV At = Due+F.Off+Up*F.High+(F.Age < F.Takes ? F.Round*Bulge(F.Age/F.Takes) : FV{});
-				F.Speed = (At-F.At)*(1./Dt); F.At = At; F.Turned = (FQ::Of(F.Turn)*DueTurn).Unit();
+				F.Before = F.Speed; F.Speed = (At-F.At)*(1./Dt); F.Looks = std::min(F.Looks+1, 9); F.At = At; F.Turned = (FQ::Of(F.Turn)*DueTurn).Unit();
 				bAny |= F.Off.Size() > 0. || F.Turn.Size() > 0. || F.High > 0.;
 			}
 			if (bShifts)
@@ -170,7 +172,7 @@ namespace SpaceBody
 			const FV From = (Foot[S].At-Foot[1-S].At).Across(Up), Go = (Ahead-Foot[S].Off).Across(Up);
 			return From+Go*std::clamp(-From.Dot(Go)/std::max(Go.Dot(Go), 1.e-6), 0., 1.);
 		}
-		struct FFoot { FV Round; FV Raw, RawSpeed, At, Off, Turn, Speed, Drift, Spin, From, FromTurn; FQ Turned, RawTurn; double Age = 9., High = 0., Floor = 3., Takes = .3, Wide = 0.; bool bDown = true; };
+		struct FFoot { FV Round; FV Raw, RawSpeed, At, Off, Turn, Speed, Before, Drift, Spin, From, FromTurn; FQ Turned, RawTurn; double Age = 9., High = 0., Floor = 3., Takes = .3, Wide = 0.; bool bDown = true; int Looks = 0; };
 		FFoot Foot[2];
 		FX Stood;
 		FV Over, OverSpeed; double Wants[2] = {0., 0.};

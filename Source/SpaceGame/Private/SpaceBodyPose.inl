@@ -295,6 +295,7 @@ struct FBodyLast
 		// (While somebody captured turns on the spot, ours put in a step of its own between their two and the hips sank to it: SpaceBodyPlant.h. Until a film has shown it better.)
 		static const bool bTakeFeet = FParse::Param(FCommandLine::Get(), TEXT("TakeFeet")); Carry.Plant.bTake = Feet.bTake = bTakeFeet && Now.Clip && Now.Clip->GetName().Contains(TEXT("Stand_Turn"));
 		static const bool bPriorAgain = FParse::Param(FCommandLine::Get(), TEXT("PriorJoinAgain")), bPriorCoverFeet = FParse::Param(FCommandLine::Get(), TEXT("PriorCoverFeet")), bPriorKneeFloor = FParse::Param(FCommandLine::Get(), TEXT("PriorKneeFloor"));
+		static const bool bPriorEvenSwing = FParse::Param(FCommandLine::Get(), TEXT("PriorEvenSwing")); Carry.Plant.bEvenSwing = !bPriorEvenSwing;
 		Carry.bKneesThrough = bPriorKneeFloor; Carry.Whole.bEndless = bPriorAgain; Carry.Plant.bLeads = !bPriorCoverFeet;
 		static const bool bPriorShift = FParse::Param(FCommandLine::Get(), TEXT("PriorShift")); Carry.Plant.bShifts = !bPriorShift && Params.bNotPlayer;
 		// (Every second shot looked like another pose that the arms had to be led over to, and nothing was left of its kick.)
