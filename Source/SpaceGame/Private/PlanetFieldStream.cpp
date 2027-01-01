@@ -3,6 +3,7 @@
 // All representations live on a fixed planetary grid, independent of the eye.
 #include "PlanetActor.h"
 
+#include "Async/ParallelFor.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/AssetManager.h"
@@ -118,8 +119,11 @@ namespace FieldStream
 	{
 		FIdentity Identity;
 		int32 Bank=0;
+		int32 Records=0;
 		int32 Replacement=INDEX_NONE;
 		bool bUnchanged=false;
+		bool bWaits=false; // its turn comes with the next plan
+		bool bLaidAnew=false; // this plan brings its successor, with or without plants in common
 
 		uint8 SharedWith(const FIdentity& Next,int32 Target,bool bDirty)
 		{
@@ -128,6 +132,12 @@ namespace FieldStream
 			return uint8(Identity.Form & Next.Form);
 		}
 	};
+
+	// -GrassInParts: at 200 m/s seventeen hundred pages change in a second, and they changed in one picture: 60 to 250 ms on the game's own thread, once or twice a second, were nearly all of the
+	// hitches of a low flight (a quarter of a microsecond for a plant that comes, half of that for one that goes, by 749 changes on record). Now a plan changes no more than one picture can bear,
+	// the nearest first, and the next plan goes on from there. What has to wait stays as it stands. Until seen.
+	bool InParts() { static const bool bOn=FParse::Param(FCommandLine::Get(),TEXT("GrassInParts")); return bOn; }
+	constexpr double PlantsPerS=900000.; // (that come or go; the flight above needs six hundred thousand)
 
 	struct FRemoval
 	{
@@ -218,6 +228,7 @@ namespace FieldStream
 		FCardGuard CardGuard;
 		TSet<uint64> Changed;
 		uint64 TerrainRevision=0;
+		int32 Most=0; // so many plants come and go, and as many more go that nothing replaces; 0: all at once
 		Geo::Lens Lens;
 		double Scale;
 		planet::Vec3d Anchor;
@@ -231,6 +242,8 @@ namespace FieldStream
 		Geo::PageResult Result=Geo::PageResult::Incomplete;
 		TArray<FSlice> Add;
 		TArray<FRemoval> Retire;
+		TArray<uint64> Left; // changed ground whose plants wait for the next plan
+		bool bMore=false;
 		FBin Batch[Bins];
 		int32 Count=0;
 		double Duration=0.,Selection=0.,Farthest=0.;
@@ -384,6 +397,20 @@ namespace FieldStream
 			TRACE_CPUPROFILER_EVENT_SCOPE(SpaceFieldPlan);
 			if (Cancelled.Load()) { return Geo::PageResult::Incomplete; }
 			const auto Start=FPlatformTime::Seconds();
+			// Tiles whose growth was left for later (-GrassGroundLater) and that a blade can stand on now. (No page is laid farther out than this,
+			// so none is ever asked of a bare tile.)
+			TArray<Geo::PagePatch*> Bare;
+			for (const auto& Ground:Sources)
+			{
+				if (!Ground->later || Ground->later->laid.load()) { continue; }
+				const double EdgeM=planet::nodeEdgeLengthM(Ground->node,Terrain->radiusM()), NearM=(Mode==2?CardEndM:GroupsEndM())*Scale+80.+1.5*EdgeM;
+				if (Mode==4 || planet::length(Ground->origin-Lens.eye)<NearM) { Bare.Add(const_cast<Geo::PagePatch*>(Ground.Get())); }
+			}
+			if (!Bare.IsEmpty()) { ParallelFor(TEXT("SpaceGrassGround"),Bare.Num(),1,[&](int32 I) { Geo::layGround(*Terrain,*Bare[I]); },EParallelForFlags::BackgroundPriority); }
+			static std::atomic<int32> Laid{0};
+			static std::atomic<double> Told{-1.e9};
+			Laid+=Bare.Num();
+			if (!Bare.IsEmpty() && Start-Told.load()>10.) { Told=Start; UE_LOG(LogTemp,Display,TEXT("[field-pages] ground for the grass laid late on %d tiles so far, %d of them now in %.0f ms, of %d in view"),Laid.load(),Bare.Num(),(FPlatformTime::Seconds()-Start)*1000.,Sources.Num()); }
 			std::vector<const Geo::PagePatch*> Snapshot;
 			Snapshot.reserve(Sources.Num());
 			for(const auto& Ground:Sources) { if (!bSift || Sound(*Ground)) { Snapshot.push_back(Ground.Get()); } }
@@ -405,6 +432,16 @@ namespace FieldStream
 
 			Geo::Page Tile;
 			Tile.groups.reserve(3*Geo::pageSide*Geo::pageSide);
+			if (Most>0)
+			{
+				// (What stands on ground that has changed under it counts as nearer.)
+				std::stable_sort(Wanted.begin(),Wanted.end(),[this](const Geo::PageRequest& A,const Geo::PageRequest& B)
+				{
+					const auto Turn=[this](const Geo::PageRequest& R) { return R.distanceM-(Changed.Contains(planet::packNodeId(R.page)) ? 120. : 0.); };
+					return Turn(A)<Turn(B);
+				});
+			}
+			int32 Work=0;
 			for(const auto& Request:Wanted)
 			{
 				if (Cancelled.Load()) { return Geo::PageResult::Incomplete; }
@@ -421,6 +458,14 @@ namespace FieldStream
 				Farthest=FMath::Max(Farthest,Request.distanceM);
 				const uint8 Keep=Previous ? Previous->SharedWith(Id,Bank,Changed.Contains(Key)) : 0;
 				if (Previous && Previous->bUnchanged) { continue; }
+				if (Most>0 && Work>=Most)
+				{
+					bMore=true;
+					if (Previous) { Previous->bWaits=true; }
+					if (Changed.Contains(Key)) { Left.Add(Key); }
+					continue;
+				}
+				const int32 Before=Count;
 				const uint8 Build=uint8(Form & ~Keep);
 				if (Build && !Geo::buildPage(*Terrain,Request.page,Request.source,Tile,bShelter))
 				{
@@ -428,6 +473,7 @@ namespace FieldStream
 					Refused.Add({Request.page,Request.source.quadrants[0]->node.level,Tile.why,Tile.miss});
 					continue;
 				}
+				if (Previous) { Previous->bLaidAnew=true; }
 				FSlice& Slice=Add.Emplace_GetRef();
 				Slice.Key=Key;
 				Slice.Keep=Keep;
@@ -441,10 +487,19 @@ namespace FieldStream
 					Slice.Length[I]=Batch[I].Transforms.Num()-Slice.First[I];
 					Count+=Slice.Length[I];
 				}
+				Work+=Count-Before+(Previous && !Keep ? Previous->Records/2 : 0);
 				if (Count>MaxRecords) { return Geo::PageResult::Overflow; }
 			}
+			int32 Gone=0;
 			for (const auto& Item:Existing)
 			{
+				if (Item.Value.bWaits) { continue; }
+				// (Only what goes for good may wait here. A page whose successor is in this plan must go with it, or it stands on underneath and nobody owns its plants any more.)
+				if (Most>0 && !Item.Value.bUnchanged && !Item.Value.bLaidAnew)
+				{
+					if (Gone>=Most) { bMore=true; continue; }
+					Gone+=Item.Value.Records;
+				}
 				if (!Item.Value.bUnchanged) { Retire.Add(FRemoval{Item.Key,Item.Value.Replacement}); }
 			}
 			return Geo::PageResult::Ready;
@@ -576,6 +631,11 @@ void APlanetActor::ResetFieldPages()
 	FieldEndM=0.;
 }
 
+void APlanetActor::EachFieldPage(TFunctionRef<void(uint64)> Tell) const
+{
+	if (FieldState) { for (const auto& Entry:FieldState->Active) { Tell(Entry.Key); } }
+}
+
 void APlanetActor::InvalidateFieldCut(const FBox& Bounds)
 {
 	if (!FieldState) { return; }
@@ -628,20 +688,41 @@ bool APlanetActor::StreamField()
 	static const bool bOlder=FParse::Param(FCommandLine::Get(),TEXT("NativeGrass"));
 	if (bOlder) { return Fail(TEXT("asked for by -NativeGrass")); }
 
+	// Grass that is on and does not come says so: from 25 December's joint game people were filmed on bare ground for hours, and no line in any log told of it. (Low over ground that is
+	// all there; a plan for this neighbourhood counts as laid, even where nothing grows. The first word, and MISSING, are what the rounds look for.)
+	static const bool bLensOnly=FParse::Param(FCommandLine::Get(),TEXT("LensGrassOnly"));
+	const double Now=FPlatformTime::Seconds();
+	const bool bPlanned=FieldState && FieldState->Commits>0 && FieldState->Published && planet::length(FieldState->Published->eye-StreamEyeM)<600.;
+	if (bPlanned || bLensOnly || SeenFromM>300. || ShownChunks.IsEmpty() || !WantedChunks.IsEmpty()) { FieldMissingSince=Now; }
+	else if (FieldMissingSince<=0.) { FieldMissingSince=Now; }
+	else if (Now-FieldMissingSince>20.)
+	{
+		FieldMissingSince=Now;
+		UE_LOG(LogTemp,Error,TEXT("[nature] grass MISSING on %s: on (mode %d), the ground is there, and nothing was planted for 20 s; seen from %.0f m, %s, %d plans so far"),
+			*GetName(),FieldMode,SeenFromM,GrassLens ? TEXT("a lens of its own") : TEXT("the player's camera"),FieldState ? FieldState->Commits : 0);
+	}
+
 	TOptional<Geo::Lens> View=GrassLens;
 	int32 Width=FieldPixels.X;
 	if(!View)
 	{
-		// A benchmark owns its lens explicitly. Do not generate pages for
-		// the transient default player while the QA map is loading.
-		static const bool bAuto=FParse::Param(FCommandLine::Get(),TEXT("AutoQA"));
-		if (bAuto) { return true; }
 		const auto* Controller=GetWorld()->GetFirstPlayerController();
 		const auto* Camera=Controller ? Controller->PlayerCameraManager.Get() : nullptr;
 		if (!Camera) { return true; }
 		int32 Height=0;
 		Controller->GetViewportSize(Width,Height);
 		if (Width<=0 || Height<=0) { return true; }
+		// In a test run the player stands somewhere else at first and is then set down at one place after another. Pages are begun once the view has not jumped for a moment, not for
+		// every stop on the way. (Until 25 December such runs got no grass at all without a lens of their own: streets, pads and people were filmed on bare ground. -LensGrassOnly: so again.)
+		static const bool bAuto=FParse::Param(FCommandLine::Get(),TEXT("AutoQA"));
+		if (bAuto)
+		{
+			if (bLensOnly) { return true; }
+			const planet::Vec3d Eye=ToPlanetM(Camera->GetCameraLocation());
+			if (FieldEyeSince<=0. || planet::length(Eye-FieldEyeM)>400.) { FieldEyeSince=Now; }
+			FieldEyeM=Eye;
+			if (Now-FieldEyeSince<1.5) { return true; }
+		}
 		const FQuat Q=Camera->GetCameraRotation().Quaternion();
 		const auto Unit=[](FVector Axis) { return PlanetUnreal::ToPlanetPosition(Axis*100.); };
 		View.Emplace(ToPlanetM(Camera->GetCameraLocation()),Unit(Q.GetAxisX()),Unit(Q.GetAxisY()),Unit(Q.GetAxisZ()),
@@ -690,13 +771,19 @@ bool APlanetActor::StreamField()
 		if (S.Published && S.PublishedRevision==S.TerrainRevision && S.Dirty.IsEmpty() && Focal==S.Scale &&
 			Matches(S.Published.GetValue(),View.GetValue(),FieldMode)) { return true; }
 		if (S.Unready && FPlatformTime::Seconds()<S.NextAsk) { return false; }
-		const int32 Bank=TargetBank(View->eye,S.Anchor,S.Bank);
+		int32 Bank=TargetBank(View->eye,S.Anchor,S.Bank);
+		// (In parts the last pages of an old origin may still stand when its turn comes again: then the present one serves a little longer.)
+		if (InParts() && Bank!=S.Bank)
+		{
+			for (const auto& Pair:S.Active) { if (Pair.Value.Bank==Bank) { Bank=S.Bank; break; } }
+		}
 		const bool bRebase=Bank!=S.Bank;
 		auto Query=MakeShared<FQuery,ESPMode::ThreadSafe>(View.GetValue(),Focal,bRebase ? View->eye : S.Anchor,FieldMode);
 		Query->CardGuard.bBypass=S.bRetryAllCards;
 		Query->Bank=Bank;
 		Query->Terrain=Model;
 		Query->TerrainRevision=S.TerrainRevision;
+		if (InParts() && !bVistaFastUpload) { Query->Most=int32(PlantsPerS*FMath::Clamp(double(FApp::GetDeltaTime()),1./60.,.1)); }
 		Query->Sources.Reserve(ShownChunks.Num());
 		Query->bSift=S.Unready>0;
 		int32 Missing=0;
@@ -718,11 +805,13 @@ bool APlanetActor::StreamField()
 		Query->Changed=S.Dirty;
 		for (const auto& Pair:S.Active)
 		{
-			Query->Existing.Add(Pair.Key,FResident{Pair.Value.Identity,Pair.Value.Bank});
+			Query->Existing.Add(Pair.Key,FResident{Pair.Value.Identity,Pair.Value.Bank,Pair.Value.Departures(0)});
 			// On reversals and in the full-field reference a page can
 			// outlive two crossings. Rebuild it before recycling its origin.
 			if (bRebase && Pair.Value.Bank==Bank) { Query->Changed.Add(Pair.Key); }
 		}
+		// (Land and trees run before everything else, and from a fast ship there is always more of them: the grass got no worker until seven seconds after touchdown. One short plan now has its turn among them.)
+		static const bool bTurn=FParse::Param(FCommandLine::Get(),TEXT("FlightTiles"));
 		Pending=Query;
 		UE::Tasks::Launch(UE_SOURCE_LOCATION,[Query]()
 		{
@@ -730,7 +819,7 @@ bool APlanetActor::StreamField()
 			Query->Result=Query->Run();
 			Query->Duration=FPlatformTime::Seconds()-Start;
 			Query->Done.Store(true);
-		},UE::Tasks::ETaskPriority::BackgroundNormal);
+		},bTurn ? UE::Tasks::ETaskPriority::BackgroundHigh : UE::Tasks::ETaskPriority::BackgroundNormal);
 		return false;
 	}
 	if(!Pending->Done.Load()) { return false; }
@@ -749,6 +838,7 @@ bool APlanetActor::StreamField()
 	}
 	S.bRetryAllCards=false;
 	for(auto Key:Query.Changed) { S.Dirty.Remove(Key); }
+	for(auto Key:Query.Left) { S.Dirty.Add(Key); }
 	if(Query.Result==Geo::PageResult::Overflow) { return Fail(TEXT("field exceeds the geometry budget")); }
 	if(Query.Result!=Geo::PageResult::Ready)
 	{
@@ -879,6 +969,7 @@ bool APlanetActor::StreamField()
 		if (bCard) { Component->SetBoundsScale(1.45f); }
 		Component->SetCullDistances(0,0);
 		Component->SetRemoveSwap();
+		if (InParts()) { Component->SetUseConservativeBounds(true); } // (or the bounds of a million plants are taken anew at every change)
 		Component->SetNumCustomDataFloats(Floats(I));
 		Component->RegisterComponent();
 	}
@@ -949,6 +1040,7 @@ bool APlanetActor::StreamField()
 			FieldCards+=Slice.Page.Sheaves;
 			FieldRootCount+=Slice.Page.Tufts;
 			if (!Slice.Keep && Slice.Page.Bounds.IsValid) { Slice.Page.Bounds=Slice.Page.Bounds.ShiftBy(Anchor); }
+			if (S.Active.Contains(Slice.Key)) { return Fail(TEXT("a page was laid twice")); }
 			S.Active.Add(Slice.Key,MoveTemp(Slice.Page));
 		}
 		if (Current!=FieldGroups+FieldRoots+FieldCards) { return Fail(TEXT("page accounting failed")); }
@@ -958,7 +1050,7 @@ bool APlanetActor::StreamField()
 	S.Bank=Query.Bank;
 	S.Published=Query.Lens;
 	S.Scale=Query.Scale;
-	S.PublishedRevision=Query.TerrainRevision;
+	S.PublishedRevision=Query.bMore ? 0 : Query.TerrainRevision; // (0: go on)
 	++S.Commits;
 	const double Publish=FPlatformTime::Seconds()-Start;
 	static const bool bReview=FParse::Param(FCommandLine::Get(),TEXT("TraceFieldCover"));
@@ -968,7 +1060,14 @@ bool APlanetActor::StreamField()
 			FieldMode,S.Commits,S.Active.Num(),Query.Add.Num(),Query.Retire.Num(),FieldGroups,FieldRoots,FieldRootCount,FieldCards,
 			Query.Count,FieldEndM,Query.Scale,Query.Selection*1000.,Query.Duration*1000.,Publish*1000.);
 	}
-	const bool bCurrent=Query.TerrainRevision==S.TerrainRevision && Matches(Query.Lens,View.GetValue(),FieldMode) && Query.Scale==Focal;
+	const bool bMore=Query.bMore;
+	const bool bCurrent=!bMore && Query.TerrainRevision==S.TerrainRevision && Matches(Query.Lens,View.GetValue(),FieldMode) && Query.Scale==Focal;
+	if (InParts())
+	{
+		// (Giving back what a plan held takes as long as a small change.)
+		UE::Tasks::Launch(UE_SOURCE_LOCATION,[Old=MoveTemp(Pending)]() mutable { Old.Reset(); },UE::Tasks::ETaskPriority::BackgroundLow);
+	}
 	Pending.Reset();
-	return bCurrent;
+	// The next part is begun at once, or every second picture would go by without one.
+	return bMore ? StreamField() : bCurrent;
 }

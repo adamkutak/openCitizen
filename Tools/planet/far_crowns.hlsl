@@ -12,11 +12,13 @@ struct FFarCrowns
     float shade;      // 1 at the foot of a tree .. 0
 
     // cellU, cellV: this place's cell; inU, inV: the place in it, 0..1; cellM: how wide the cell is. viewU, viewV: the level way the eye looks; longer: how
-    // much longer than wide a crown is drawn along it, 1..1.4. ragged: about 1, uneven from place to place. around: how many cells to ask each way (1).
-    void Grow(CROWN_WOOD int cellU, int cellV, float inU, float inV, float cellM, float viewU, float viewV, float longer, float ragged, int around)
+    // much longer than wide a crown is drawn along it, 1..1.4. ragged: about 1, uneven from place to place. least: the smallest crown, in cells (below nought: as wide, but in a closed wood; one less again: crowns there of more uneven size and outline). around: how many cells to ask each way (1).
+    void Grow(CROWN_WOOD int cellU, int cellV, float inU, float inV, float cellM, float viewU, float viewV, float longer, float ragged, float least, int around)
     {
         high = 0.; outU = 0.; outV = 0.; lotA = .5; lotB = .5; shade = 0.;
-        float along = 1.-1./clamp(longer,1.,1.4), uneven = clamp(ragged,.7,1.25);
+        // (least below nought: a closed wood. Crown on crown and farther from the middle of their cells, so less drawn out and with a narrow foot of shade: none may reach past the cells asked.)
+        bool closed = least<0., mixed = least<-1.;
+        float along = 1.-1./clamp(longer,1.,closed ? 1.25 : 1.4), uneven = clamp(ragged,.7,closed && !mixed ? 1.2 : 1.25), astray = closed ? .95 : .7;
         int side = 2*around+1;
         for (int m=0;m<side*side;++m)
         {
@@ -26,16 +28,16 @@ struct FFarCrowns
             float a = float(n&1023u)/1023., b = float((n>>10)&1023u)/1023., c = float((n>>20)&1023u)/1023.;
             n = n*747796405u+2891336453u; n ^= n>>16;
             float d = float(n&1023u)/1023., e = float((n>>10)&1023u)/1023.;
-            float fromU = inU-float(atU)-.5-.7*(a-.5), fromV = inV-float(atV)-.5-.7*(b-.5); // from its trunk to this place, in cells
+            float fromU = inU-float(atU)-.5-astray*(a-.5), fromV = inV-float(atV)-.5-astray*(b-.5); // from its trunk to this place, in cells
             float room = CROWN_STANDS(fromU,fromV)-d;                                        // (the wood at the trunk)
             if (room > 0.)
             {
                 // (Where the wood grows thin the last trees are small ones, and none comes or goes at a stroke.)
-                float wide = cellM*lerp(.26,.485,c*sqrt(c))*smoothstep(0.,.12,room)*uneven;
+                float wide = cellM*(mixed ? lerp(-least-1.08,.64,c) : closed ? lerp(-least,.60,c) : lerp(least,.485,c*sqrt(c)))*smoothstep(0.,.12,room)*uneven;
                 float u = fromU*cellM, v = fromV*cellM, back = (u*viewU+v*viewV)*along;
                 u = (u-viewU*back)/wide; v = (v-viewV*back)/wide;
                 float r2 = u*u+v*v, top = (1.-r2)*wide/(.485*1.25*cellM);
-                shade = max(shade,saturate((1.33-sqrt(r2))/.33)*smoothstep(0.,.12,room));
+                shade = max(shade,saturate(closed ? (1.09-sqrt(r2))/.09 : (1.33-sqrt(r2))/.33)*smoothstep(0.,.12,room));
                 if (top > high) { high = top; outU = u; outV = v; lotA = e; lotB = a; }
             }
         }

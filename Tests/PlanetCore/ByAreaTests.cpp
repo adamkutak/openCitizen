@@ -43,7 +43,7 @@ TEST(plants_and_rocks_are_as_many_to_an_area_whatever_the_tile) {
         std::vector<float> height(static_cast<size_t>(6 * n * n)); std::vector<uint8_t> marks(height.size() * 7, 90);
         for (int f = 0; f < 6; ++f) { for (int j = 0; j < n; ++j) { for (int i = 0; i < n; ++i) {
             height[static_cast<size_t>((f * n + j) * n + i)] = static_cast<float>(900.0 + 1500.0 * gradientNoise3(NatureMap::cellDirection(n, f, i + 0.5, j + 0.5) * 6.0, 5u)); } } }
-        const char* path = "Intermediate/Standalone/by_area_test.pnat";
+        const std::string kept = ownFile("by_area_test"); const char* path = kept.c_str();
         CHECK(NatureMap::save(path, p, height, marks, n, {})); auto map = std::make_shared<NatureMap>(); CHECK(map->load(path)); std::remove(path);
         TerrainModel t(desert ? makeDesertParams(p.radiusM, p.seed) : makeEarthlikeParams(p.radiusM, p.seed)); t.setNature(map, p);
 

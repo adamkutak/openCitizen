@@ -8,6 +8,7 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "PlanetNature.h"
+#include "PlanetBundle.h"
 
 namespace
 {
@@ -97,6 +98,56 @@ bool APlanetActor::LayNature(const TCHAR* World)
 	{ float Thick = 0.f; if (FParse::Value(FCommandLine::Get(), TEXT("ThickTurf="), Thick) && FMath::IsFinite(Thick)) { Params.thickTurf = FMath::Clamp(double(Thick), 0., 2.); } }
 	// (Both not seen in the game yet: green grass among lush fern; tufts on bare rock only in its cracks.)
 	{ float Fresh = 0.f; if (FParse::Value(FCommandLine::Get(), TEXT("FreshGrass="), Fresh) && FMath::IsFinite(Fresh)) { Params.freshGrass = FMath::Clamp(double(Fresh), 0., 1.); } }
+	// (-WholeBluffs: far tiles keep the high ground behind a sea cliff, so that the land does not rise by a hundred metres as one comes nearer. Until seen.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && PlanetUnreal::Bundled(TEXT("WholeBluffs"))) { Params.wholeBluffs = 1.; }
+	// (-EvenGullies: far tiles keep the mean of the gullies they cannot show, on every world of open country. Until seen.)
+	if (PlanetUnreal::Bundled(TEXT("EvenGullies"))) { Params.evenGullies = 1.; }
+	if (FParse::Param(FCommandLine::Get(), TEXT("EvenSeabed"))) { Params.evenSeabed = 1.; }
+	if (PlanetUnreal::Bundled(TEXT("WholeBorders"))) { Params.wholeBorders = FParse::Param(FCommandLine::Get(), TEXT("PriorSpikes")) ? 1. : 2.; } // (-PriorSpikes: with the slits and black spikes at cliffs)
+	// (-Tablelands: rests of an old tableland on Kharis, so that something stands behind the first rise. Until seen.)
+	if (FCString::Stricmp(World, TEXT("kharis")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("Tablelands"))) { Params.outliers = .55; }
+	// (-WideBorders: large tiles, too, meet at one line, on Kharis from 6 km, everywhere up to 49 km. An open joint ran across the picture on the way down. Until seen.)
+	if (FParse::Param(FCommandLine::Get(), TEXT("WideBorders"))) { Params.wideBorders = Params.wallBorders = 1.; }
+	if (PlanetUnreal::Bundled(TEXT("MidGrid"))) { Params.midGrid = 1.; }
+	if (PlanetUnreal::Bundled(TEXT("EvenCrests"))) { Params.evenCrests = .5; }
+	FParse::Value(FCommandLine::Get(), TEXT("EvenCrests="), Params.evenCrests);
+	// (-FarShares: far tiles show the mean of what stands inside a texel: rock faces between wooded valleys, no round blots of single river texels. Until seen.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("FarShares"))) { Params.farShares = 1.; }
+	// (-NearRelief[=strength], .6 if none is given: gullies, crags, broken rock and hummocks on the slopes of the older land round the settlements, which were smooth and only painted.
+	// Nothing built, no water and no level meadow moves. Until seen.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0)
+	{
+		float Relief = FParse::Param(FCommandLine::Get(), TEXT("NearRelief")) ? .6f : 0.f;
+		FParse::Value(FCommandLine::Get(), TEXT("NearRelief="), Relief);
+		Params.nearRelief = FMath::IsFinite(Relief) ? FMath::Clamp(double(Relief), 0., 1.) : 0.;
+	}
+	// (-LavaTone: young lava dark grey-brown, its ages running into one another. Until seen.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("LavaTone"))) { Params.lavaTone = 1.; }
+	// (-WovenWoods: the edge of the woods wanders in every size, for the look from orbit. Until seen.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("WovenWoods"))) { Params.wovenWoods = 1.; }
+	// (This country's plants and ground colours on the older land round the settlements too: seen round Valehaven on 29 December. -PriorTownLife: the older woods.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && !FParse::Param(FCommandLine::Get(), TEXT("PriorTownLife")) && PlanetUnreal::NewWoodMaterials()) { Params.lifeToTowns = 1.; }
+	// (With it open fields with groves, hedges and single trees round an outpost and a pad before the woods begin. -TownFields=<metres>, 0: none.)
+	{ float Fields = 500.f; if (FParse::Value(FCommandLine::Get(), TEXT("TownFields="), Fields) && !FMath::IsFinite(Fields)) { Fields = 500.f; } Params.townFields = Params.lifeToTowns > 0. ? FMath::Clamp(double(Fields), 0., 2000.) : 0.; }
+	// (And the dry coast round Port Meridian keeps its forest, 40 to 42 % of the land: by the rivers and on the hills, none on the plain by the sea. -PriorTownWoods: half of that. Not seen in the game yet.)
+	// (-TrueWoods: a painted wood within two or three kilometres has the glades, young stands and thin edges of the trees that take its place. Off until seen as a pair.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("TrueWoods"))) { Params.trueWoods = 1.; }
+	// (-TrueRoof: thin woods are painted thin. Off until seen as a pair.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("TrueRoof"))) { Params.trueRoof = 1.; }
+	// (-HillCountry: hills made of their valleys. Built ground, river and lake levels and the approved views stay. Off until seen as films.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("HillCountry"))) { Params.flanks = 1.; }
+	if (Params.lifeToTowns > 0. && FCString::Stricmp(World, TEXT("arden")) == 0 && !FParse::Param(FCommandLine::Get(), TEXT("PriorTownWoods"))) { Params.townWoods = 1.; }
+	if (FParse::Param(FCommandLine::Get(), TEXT("LevelPans"))) { Params.levelPans = 1.; } // (until seen)
+	// (-WoodCountry: the lie of the land decides where forest country stands open and which trees prevail; from orbit it was one even green. Until seen.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("WoodCountry"))) { Params.woodCountry = 1.; }
+	// (-LifeToDesertTowns: the same on Kharis, where the older rocks round the settlements are dark red on pale stone.)
+	if (FCString::Stricmp(World, TEXT("kharis")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("LifeToDesertTowns"))) { Params.lifeToTowns = 1.; }
+	// (-Groves: small woods where the water of an open plain gathers; on half of the plains nothing stood in view within a kilometre. Until seen.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("Groves"))) { Params.groves = .8; }
+	// (-ShoreRocks: boulders along the rocky stretches of Arden's sea shore, where the land ran bare into the water. Until seen.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("ShoreRocks"))) { Params.shoreRocks = 1.; }
+	// (-DuneLife: plants on the firm ground between Kharis' single dunes and in the hollows of its sand seas. By lot, four places in ten had nothing at all within thirty metres. Until seen.)
+	if (FCString::Stricmp(World, TEXT("kharis")) == 0 && FParse::Param(FCommandLine::Get(), TEXT("DuneLife"))) { Params.duneLife = 1.; }
 	{ float Tufts = 1.f; if (FParse::Value(FCommandLine::Get(), TEXT("RockTufts="), Tufts) && FMath::IsFinite(Tufts)) { Params.rockTufts = FMath::Clamp(double(Tufts), 0., 1.); } }
 	{ float Tall = 0.f; if (FParse::Value(FCommandLine::Get(), TEXT("TallMeadow="), Tall) && FMath::IsFinite(Tall)) { Params.tallMeadow = FMath::Clamp(double(Tall), 0., 1.); } }
 	// (The thin straight plates on the river walls: turned and sunk, nothing else. -PriorSlabs: as before. Kharis' walls have not been looked at with it: there only with -SeatSlabs.)
@@ -115,6 +166,13 @@ bool APlanetActor::LayNature(const TCHAR* World)
 	if (FParse::Param(FCommandLine::Get(), TEXT("RockWallsAll")) || (FParse::Param(FCommandLine::Get(), TEXT("RockWalls")) && FCString::Strcmp(World, TEXT("kharis")) == 0)) { Params.rockWalls = 1.; }
 	const auto Map = NatureMapOf(World);
 	if (!Map) { UE_LOG(LogTemp, Error, TEXT("[nature] %s MISSING: no readable map in Content/Terrain/Stamps"), World); return false; }
+	// Hills carved round Valehaven and Port Meridian; 0 m on everything built and at all water. -PriorStartHills: the flat land of before.
+	// (-PriorHills is something else: the wild country's own hills.)
+	if (FCString::Stricmp(World, TEXT("arden")) == 0 && !FParse::Param(FCommandLine::Get(), TEXT("PriorStartHills")))
+	{
+		if (Map->hills()) { Params.nearHills = 1.; UE_LOG(LogTemp, Display, TEXT("[nature] arden with the carved hills round its first settlements")); }
+		else { UE_LOG(LogTemp, Error, TEXT("[nature] arden hills MISSING: no readable start_hills.bin beside its map; the land stays as it was")); }
+	}
 	const double Start = FPlatformTime::Seconds();
 	const auto Rivers = RiversOf(Map, Model->params().radiusM, Model->params().seed, Params.riverLoops); // (waits if they are not all laid yet)
 	if (!HasActiveStreamWork())

@@ -28,8 +28,8 @@ color = lerp(color,wayTone,wayWeight);
 lean = lean*(1.-.6*wayWeight)-rutSlope;
 rough = lerp(rough,.76,tracks);
 """
-    assert text.count("#include_way") == 1 and text.count("#include_running") == 1 and text.count("#include_crowns") == 1 and text.count("#include_tufts") == 1 and text.count("#include_grain") == 1
-    return content.TONE_STRUCT_HLSL + text.replace("#include_grain", (HERE.parent / "planet/field_grain.hlsl").read_text()).replace("#include_way", way).replace("#include_running", (HERE.parent / "planet/running_water.hlsl").read_text()).replace("#include_crowns", (HERE.parent / "planet/far_crowns.hlsl").read_text()).replace("#include_tufts", (HERE.parent / "planet/far_tufts.hlsl").read_text())
+    assert text.count("#include_way") == 1 and text.count("#include_running") == 1 and text.count("#include_crowns") == 1 and text.count("#include_tufts") == 1 and text.count("#include_grain") == 1 and text.count("#include_stood") == 1
+    return content.TONE_STRUCT_HLSL + text.replace("#include_grain", (HERE.parent / "planet/field_grain.hlsl").read_text()).replace("#include_way", way).replace("#include_running", (HERE.parent / "planet/running_water.hlsl").read_text()).replace("#include_crowns", (HERE.parent / "planet/far_crowns.hlsl").read_text()).replace("#include_stood", (HERE.parent / "planet/stood_crowns.hlsl").read_text()).replace("#include_tufts", (HERE.parent / "planet/far_tufts.hlsl").read_text())
 
 
 def build():
@@ -62,6 +62,7 @@ def build():
     for name, flat in (("Detail", "T_FlatDetail"), ("Country", "T_FlatErosion"), ("Layers", "T_FlatErosion")):  # (what finer ones are taking the place of)
         picture("T" + name + "Old", name + "Old", ground + flat, kinds.SAMPLERTYPE_MASKS)
     picture("TStanding", "Standing", ground + "T_FlatErosion", kinds.SAMPLERTYPE_MASKS)  # (where trees stand; set while the game runs)
+    picture("TBlades", "Blades", ground + "T_FlatErosion", kinds.SAMPLERTYPE_MASKS)  # (which pages of real grass stand; likewise)
     for layer, scan in SCANS.items():
         for tag, kind in (("D", kinds.SAMPLERTYPE_COLOR), ("N", kinds.SAMPLERTYPE_NORMAL), ("A", kinds.SAMPLERTYPE_MASKS)):
             picture("T" + layer + tag, layer + tag, ground + f"T_{scan}_{tag}", kind)
@@ -72,10 +73,10 @@ def build():
         node(unreal.MaterialExpressionTextureCoordinate, f"UV{index}", coordinate_index=index)
     colour = node(unreal.MaterialExpressionVertexColor, "W")
     sources.append(("WA", colour, "A"))
-    for name, value in (("Texels", 4.), ("CountryTexels", 4.), ("Arid", 0.), ("TileM", 1.9), ("GridW", 0.), ("Probe", 0.), ("Running", 0.), ("Humus", 0.), ("FarGrain", 0.), ("StandOn", 0.), ("Blend", 1.), ("TexelsOld", 4.), ("CountryTexelsOld", 4.)):
+    for name, value in (("ClosedWoods", 0.), ("NearRound", 1.), ("Texels", 4.), ("CountryTexels", 4.), ("Arid", 0.), ("TileM", 1.9), ("GridW", 0.), ("Probe", 0.), ("Running", 0.), ("Humus", 0.), ("FarGrain", 0.), ("FloorGrain", 0.), ("StandOn", 0.), ("Blend", 1.), ("TexelsOld", 4.), ("CountryTexelsOld", 4.)):
         node(unreal.MaterialExpressionScalarParameter, name, name, default_value=value)
     for name, value in (("East", (1., 0., 0.)), ("North", (0., 1., 0.)), ("Up", (0., 0., 1.)), ("AxisU", (1., 0., 0.)), ("AxisV", (0., 1., 0.)),
-                        ("Grid", (0., 0., 8.)), ("Reach", (158., 4500., 0.)), ("FieldTone", (0., 0., 0.)), ("FarTone", (1., 1., 1.)), ("FarFlat", (1., 1., 1.)), ("FarShape", (0., 0., 0.)), ("FarMix", (1., 1., 1.)), ("FarTuft", (0., 0., 0.)), ("FieldGrain", (0., .75, 480.)), ("GrainHue", (.885, 1.02, 0.)), ("GrainSun", (0., 4., 0.)), ("TuftLow", (1., 1., 1.)), ("TuftHigh", (1., 1., 1.)), ("StandGrid", (0., 0., 0.)), ("OldWindow", (0., 0., 1.)), ("PatchOffsetM", (0., 0., 0.)),
+                        ("Grid", (0., 0., 8.)), ("Reach", (158., 4500., 0.)), ("FieldTone", (0., 0., 0.)), ("FarTone", (1., 1., 1.)), ("FarFlat", (1., 1., 1.)), ("NearTone", (0., 0., 0.)), ("FarShape", (0., 0., 0.)), ("CrownLight", (0., 0., 0.)), ("FarMix", (1., 1., 1.)), ("FarTuft", (0., 0., 0.)), ("FieldGrain", (0., .75, 480.)), ("GrainHue", (.885, 1.02, 0.)), ("FieldLight", (0., 0., 0.)), ("Cures", (0., 0., 0.)), ("TuftLow", (1., 1., 1.)), ("TuftHigh", (1., 1., 1.)), ("StandGrid", (0., 0., 0.)), ("FieldGrid", (0., 0., 0.)), ("OldWindow", (0., 0., 1.)), ("PatchOffsetM", (0., 0., 0.)),
                         ("WayLocal", (0., 0., 0.)), ("WayForward", (0., 0., 0.)), ("WayAcross", (0., 0., 0.))):
         node(unreal.MaterialExpressionVectorParameter, name, name, default_value=unreal.LinearColor(*value, 1.))
     node(unreal.MaterialExpressionVectorParameter, "WP", "TextureOriginM", default_value=unreal.LinearColor(0., 0., 0., 1.))

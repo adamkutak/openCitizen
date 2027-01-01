@@ -48,7 +48,7 @@ Vec3d previewSurfaceColor(const TerrainModel& terrain, const Vec3d& unitDir, dou
 }
 
 static GroundMix groundMix(const TerrainModel& terrain, const Vec3d& unitDir,
-                           const TerrainSample& sample, double slopeDeg, bool detailOnly, double shade = 0.0, double fineM = 0.0) {
+                           const TerrainSample& sample, double slopeDeg, bool detailOnly, double shade = 0.0, double fineM = 0.0, bool forestOnly = false) {
     GroundMix mix;
     const EPlanetTerrainKind kind = terrain.params().terrainKind;
     if (!terrain.params().living) {
@@ -166,6 +166,7 @@ static GroundMix groundMix(const TerrainModel& terrain, const Vec3d& unitDir,
     if (!detailOnly) {
         mix.forest = forestCoverAt(terrain, unitDir, sample, slopeDeg, climate, biome, fineM);
     }
+    if (forestOnly) return mix;
 
     double snow = snowCoverAt(terrain, unitDir, heightM, slopeDeg, climate);
     if (const double wild = terrain.wildAt(unitDir); wild > 0.0) { snow = lerpd(snow, wildSnow(terrain, unitDir, sample, slopeDeg, climate, shade, fineM), wild); }
@@ -179,7 +180,8 @@ static GroundMix groundMix(const TerrainModel& terrain, const Vec3d& unitDir,
     const double rockEnd = kind == EPlanetTerrainKind::Ocean
                                ? lerpd(42.0, 36.0, massif)
                                : lerpd(38.0, 30.0, massif);
-    const double steep = smoothstep(rockStart, rockEnd, slopeDeg);
+    const double soil = kind == EPlanetTerrainKind::Earthlike ? smoothstep(4.0, 15.0, terrain.carvedAt(unitDir)) : 0.0; // hills carved by brooks carry turf and wood up to some forty degrees, and are no sea cliffs
+    const double steep = smoothstep(lerpd(rockStart, 38.0, soil), lerpd(rockEnd, 48.0, soil), slopeDeg);
     const double crest = kind == EPlanetTerrainKind::Ocean
                              ? massif * smoothstep(0.68, 0.94, massif) * 0.35
                              : massif * smoothstep(0.55, 0.88, massif) * (0.42 + 0.38 * mix.dryness);
@@ -193,7 +195,7 @@ static GroundMix groundMix(const TerrainModel& terrain, const Vec3d& unitDir,
     double rock = steep > crest ? steep : crest;
     rock = rock > frost ? rock : frost;
     rock = rock > alpineFrostRock ? rock : alpineFrostRock;
-    rock = rock > seaCliff ? rock : seaCliff;
+    rock = std::max(rock, seaCliff * (1.0 - soil));
 
     // Coastal variety: broad sandy beaches ONLY in gentle sheltered bays (< 16 deg);
     // on Ocean worlds keep white sandy beaches crisp & generous up to 10.5 m on gentle slopes.
@@ -239,6 +241,10 @@ static GroundMix groundMix(const TerrainModel& terrain, const Vec3d& unitDir,
 
 GroundMix groundMixAt(const TerrainModel& terrain, const Vec3d& unitDir, const TerrainSample& sample, double slopeDeg, double fineM) {
     return groundMix(terrain, unitDir, sample, slopeDeg, false, 0.0, fineM);
+}
+
+double forestShareAt(const TerrainModel& terrain, const Vec3d& unitDir, const TerrainSample& sample, double slopeDeg, double fineM) {
+    return groundMix(terrain, unitDir, sample, slopeDeg, false, 0.0, fineM, true).forest;
 }
 
 GroundDetail groundDetailAt(const TerrainModel& terrain, const Vec3d& unitDir,

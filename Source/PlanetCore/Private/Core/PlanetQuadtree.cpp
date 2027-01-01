@@ -24,15 +24,19 @@ double nodeAngularRadius(int level) {
     return r < kPi ? r : kPi;
 }
 
-bool shouldSplit(const NodeId& node, const Vec3d& centerDir, const Vec3d& effectiveCamera, const LodParams& params) {
+// toCenter: from the eye to the middle of the node, metres.
+bool splitsAt(const NodeId& node, double toCenter, const LodParams& params) {
     if (node.level < params.minLevel) return true;
     if (node.level >= params.maxLevel) return false;
     const double edge = nodeEdgeLengthM(node, params.radiusM);
-    const double toCenter = length(effectiveCamera - centerDir * params.radiusM);
     const double off = toCenter - edge * 0.75; // roughly half the diagonal
     if (off < params.splitDistanceFactor * edge) return true;
     if (params.quays && edge > params.quayFinestM && off < params.quayDistanceFactor * edge && params.quays->has(node)) return true;
     return params.coast && edge > params.coastFinestM && off < params.coastDistanceFactor * edge && params.coast->has(node);
+}
+
+bool shouldSplit(const NodeId& node, const Vec3d& centerDir, const Vec3d& effectiveCamera, const LodParams& params) {
+    return splitsAt(node, length(effectiveCamera - centerDir * params.radiusM), params);
 }
 
 bool inView(const NodeId& node, const Vec3d& centerDir, const LodSelectContext& ctx) {
@@ -261,6 +265,31 @@ void selectLeaves(const Vec3d& cameraPos, double cameraGroundHeightM, const LodP
         NodeId root;
         root.face = static_cast<uint8_t>(face);
         selectLeavesRecursive(root, ctx, arrival ? &other : nullptr, false);
+    }
+}
+
+void selectLeavesAlong(const Vec3d& fromPos, double fromGroundHeightM, const Vec3d& toPos, double toGroundHeightM,
+                       const LodParams& params, std::vector<NodeId>& outLeaves) {
+    outLeaves.clear();
+    const auto from = viewContext(fromPos, fromGroundHeightM, params, outLeaves);
+    const auto to = viewContext(toPos, toGroundHeightM, params, outLeaves);
+    const Vec3d way = to.effectiveCamera - from.effectiveCamera;
+    const double long2 = dot(way, way);
+    std::vector<NodeId> open;
+    for (int face = kFaceCount - 1; face >= 0; --face) open.push_back({static_cast<uint8_t>(face), 0, 0, 0});
+    while (!open.empty()) {
+        const NodeId node = open.back();
+        open.pop_back();
+        const Vec3d centerDir = nodeCenterDirection(node), center = centerDir * params.radiusM;
+        if (!inView(node, centerDir, from) && !inView(node, centerDir, to)) continue;
+        const double at = long2 > 1e-6 ? clampd(dot(center - from.effectiveCamera, way) / long2, 0.0, 1.0) : 0.0;
+        if (!splitsAt(node, length(from.effectiveCamera + way * at - center), params)) {
+            outLeaves.push_back(node);
+            continue;
+        }
+        for (uint32_t child = 4; child-- > 0;) {
+            open.push_back({node.face, static_cast<uint8_t>(node.level + 1), node.x * 2u + (child & 1u), node.y * 2u + (child >> 1u)});
+        }
     }
 }
 

@@ -237,7 +237,7 @@ namespace CountryGround
 	bool LandDecides(const planet::TerrainModel& Terrain, const planet::Vec3d& Dir)
 	{
 		static const bool bPrior = FParse::Param(FCommandLine::Get(), TEXT("PriorWoodMap"));
-		return !bPrior && Terrain.nature() && Terrain.wildAt(Dir) >= 1.;
+		return !bPrior && Terrain.nature() && Terrain.lifeAt(Dir) >= 1.;
 	}
 	// Which cells of the wood stand, one point to a cell, 64 x 64 of them laid over each face again and again: far wider than trees reach.
 	struct FStanding
@@ -275,7 +275,9 @@ namespace CountryGround
 		const float Step = float(FMath::Clamp(Now - Here.Last, 0., .1) / .5);
 		Here.Last = Now;
 		TBitArray<> Stands(false, FStanding::Side * FStanding::Side);
-		for (const auto& Cell : Cells) { Stands[FStanding::At(planet::unpackNodeId(Cell.Key))] = true; }
+		// (A patch that is hidden while its land is wrong does not stand: its wood is painted for so long.)
+		const auto Shows = [](const auto& Parts) { for (const auto& Part : Parts) { if (Part && !Part->IsVisible()) { return false; } } return true; };
+		for (const auto& Cell : Cells) { if (Shows(Cell.Value)) { Stands[FStanding::At(planet::unpackNodeId(Cell.Key))] = true; } }
 		More(Stands);
 		bool bChanged = false;
 		for (int32 I = 0; I < FStanding::Side * FStanding::Side; ++I)
@@ -302,6 +304,69 @@ namespace CountryGround
 			float(FMath::Frac((Box.v0 + 1.) * .5 * Across)), float(Box.size * .5 * Across), 0.f));
 	}
 
+	// The same for the pages of real grass, 128 x 128 of them (3 km). (-PaintUntilGrass; not seen in the game yet.)
+	bool PaintsUntilGrass() { static const bool bOn = PlanetUnreal::Bundled(TEXT("PaintUntilGrass")); return bOn; }
+	struct FBlades
+	{
+		static constexpr int32 Side = 128;
+		TStrongObjectPtr<UTexture2D> Map;
+		TArray<float> Share;
+		double Last = 0.;
+		static int32 At(const planet::NodeId& Page) { return ((int32(Page.x) + Page.face * 11) & (Side - 1)) + Side * (int32(Page.y) & (Side - 1)); }
+	};
+	static FBlades& BladesOf(const void* World)
+	{
+		static TMap<const void*, TUniquePtr<FBlades>> All;
+		TUniquePtr<FBlades>& One = All.FindOrAdd(World);
+		if (!One)
+		{
+			One = MakeUnique<FBlades>();
+			One->Share.Init(1.f, FBlades::Side * FBlades::Side); // (all is well until something is known to be missing)
+			UTexture2D* Map = UTexture2D::CreateTransient(FBlades::Side, FBlades::Side, PF_G8);
+			Map->SRGB = false;
+			Map->Filter = TF_Nearest;
+			Map->NeverStream = true;
+			FMemory::Memset(Map->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE), 255, FBlades::Side * FBlades::Side);
+			Map->GetPlatformData()->Mips[0].BulkData.Unlock();
+			Map->UpdateResource();
+			One->Map.Reset(Map);
+		}
+		return *One;
+	}
+	// Mark: sets the pages that stand. bNone: no field is laid at all (another way of drawing grass), so none is missing.
+	void StepBlades(const void* World, const bool bNone, const TFunctionRef<void(TBitArray<>&)>& Mark)
+	{
+		if (!PaintsUntilGrass()) { return; }
+		FBlades& Here = BladesOf(World);
+		const double Now = FPlatformTime::Seconds();
+		const float Step = float(FMath::Clamp(Now - Here.Last, 0., .1) / .3);
+		Here.Last = Now;
+		constexpr int32 All = FBlades::Side * FBlades::Side;
+		TBitArray<> Stands(bNone, All);
+		if (!bNone) { Mark(Stands); }
+		bool bChanged = false;
+		for (int32 I = 0; I < All; ++I)
+		{
+			// (Gone at once: a page only goes with its ground or far behind the last blade. Come gently, over the blades that now stand there.)
+			const float To = Stands[I] ? FMath::Min(1.f, Here.Share[I] + Step) : 0.f;
+			if (Here.Share[I] != To) { Here.Share[I] = To; bChanged = true; }
+		}
+		if (!bChanged) { return; }
+		uint8* Bytes = static_cast<uint8*>(FMemory::Malloc(All));
+		for (int32 I = 0; I < All; ++I) { Bytes[I] = uint8(FMath::RoundToInt32(Here.Share[I] * 255.f)); }
+		FUpdateTextureRegion2D* Whole = new FUpdateTextureRegion2D(0, 0, 0, 0, FBlades::Side, FBlades::Side);
+		Here.Map->UpdateTextureRegions(0, 1, Whole, FBlades::Side, 1, Bytes, [](uint8* Data, const FUpdateTextureRegion2D* Region) { FMemory::Free(Data); delete Region; });
+	}
+	void BindBlades(UMaterialInstanceDynamic* Ground, const void* World, const planet::NodeId& Node)
+	{
+		if (!PaintsUntilGrass()) { return; }
+		const planet::NodeBounds Box = planet::nodeBounds(Node);
+		const double Across = double(uint64(1) << planet::grass::pageLevel) / FBlades::Side;
+		Ground->SetTextureParameterValue(TEXT("Blades"), BladesOf(World).Map.Get());
+		Ground->SetVectorParameterValue(TEXT("FieldGrid"), FLinearColor(float(FMath::Frac((Box.u0 + 1.) * .5 * Across + Node.face * 11. / FBlades::Side)),
+			float(FMath::Frac((Box.v0 + 1.) * .5 * Across)), float(Box.size * .5 * Across), 0.f));
+	}
+
 	void Bind(UMaterialInstanceDynamic* Ground, const FPlanetPatch& Patch, const EPlanetArchetype World, const double RadiusM, const double GrassM, const double TreesM)
 	{
 		Ground->SetTextureParameterValue(TEXT("Country"), Picture(Patch.CountryMips, Patch.CountrySize));
@@ -318,6 +383,8 @@ namespace CountryGround
 		if (bFirst) { KeepWhole(Ground); }
 		static const bool bRunning = FParse::Param(FCommandLine::Get(), TEXT("RunningWater")); // (rain running off the slopes and pools that grow)
 		Ground->SetScalarParameterValue(TEXT("Running"), bRunning ? 1.f : 0.f);
+		static const bool bPriorPools = FParse::Param(FCommandLine::Get(), TEXT("PriorPools")); // (puddles on slopes and mounds, as they lay until 31 December)
+		Ground->SetScalarParameterValue(TEXT("LevelPools"), bPriorPools ? 0.f : 1.f);
 		static const bool bWoods = !FParse::Param(FCommandLine::Get(), TEXT("PriorWoodFloor")); // (humus, needles and moss under the trees, on whatever ground they stand)
 		Ground->SetScalarParameterValue(TEXT("Humus"), bWoods ? 1.f : 0.f);
 		Ground->SetScalarParameterValue(TEXT("CountryTexels"), float(Patch.CountrySize));
@@ -340,13 +407,14 @@ namespace CountryGround
 		static const float Early = FParse::Param(FCommandLine::Get(), TEXT("FarEarly")) ? .76f : 0.f;
 		Ground->SetVectorParameterValue(TEXT("Reach"), FLinearColor(float(GrassM), float(TreesM), Early));
 		// (The open country behind the last blade: how light it begins there and how far its tufts stand out, measured against the drawn grass by
-		// Tools/planet_lab/field_paint.py. Only with -FieldLook, or -FieldTone=light,depth, until judged by itself; 0: as before.)
+		// Tools/planet_lab/field_paint.py. Goes with the grain below. -PriorFarField: neither, as before; -FieldTone=light,depth: other values.)
 		static const FLinearColor Tone = []()
 		{
 			FString Text; TArray<FString> Parts;
 			const float Dry = FParse::Param(FCommandLine::Get(), TEXT("DrySoil")) ? 1.f : 0.f; // (straw, small stones and ragged crusts between the plants of dry land)
 			if (FParse::Value(FCommandLine::Get(), TEXT("FieldTone="), Text, false) && Text.ParseIntoArray(Parts, TEXT(",")) == 2) { return FLinearColor(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), Dry); }
-			return FParse::Param(FCommandLine::Get(), TEXT("FieldLook")) ? FLinearColor(.35f, 1.f, Dry) : FLinearColor(0.f, 0.f, Dry);
+			if (FParse::Param(FCommandLine::Get(), TEXT("FieldLook"))) { return FLinearColor(.35f, 1.f, Dry); }
+			return FParse::Param(FCommandLine::Get(), TEXT("PriorFarField")) ? FLinearColor(0.f, 0.f, Dry) : FLinearColor(.41f, .60f, Dry);
 		}();
 		Ground->SetVectorParameterValue(TEXT("FieldTone"), Tone);
 		// The painted wood past the last tree, seen from above and seen flat, and its grain: measured against real trees at the same points, 25 December.
@@ -365,6 +433,43 @@ namespace CountryGround
 		}();
 		Ground->SetVectorParameterValue(TEXT("FarTone"), Paint.Key);
 		Ground->SetVectorParameterValue(TEXT("FarFlat"), Paint.Value);
+		// (-NearTone=r,g,b,round: single painted crowns nearer than some three kilometres, before their trees stand. Off until measured and seen; the far wood keeps its tone.)
+		static const FLinearColor Near = []()
+		{
+			FString Text; TArray<FString> Parts;
+			if (FParse::Value(FCommandLine::Get(), TEXT("-NearTone="), Text, false) && Text.ParseIntoArray(Parts, TEXT(",")) == 4) { return FLinearColor(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), FCString::Atof(*Parts[2]), FCString::Atof(*Parts[3])); }
+			return FLinearColor(0.f, 0.f, 0.f, 1.f);
+		}();
+		Ground->SetVectorParameterValue(TEXT("NearTone"), Near);
+		Ground->SetScalarParameterValue(TEXT("NearRound"), Near.A);
+		// (-NeedleTone: painted conifers in the olive of the planted ones; -NeedleTone=r,g,b: other values. Seen on 31 December from 300 and 1,500 m, and c21high unchanged: on; -PriorNeedleTone: as before.)
+		static const FLinearColor Needle = []()
+		{
+			FString Text; TArray<FString> Parts;
+			if (FParse::Value(FCommandLine::Get(), TEXT("-NeedleTone="), Text, false) && Text.ParseIntoArray(Parts, TEXT(",")) == 3) { return FLinearColor(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), FCString::Atof(*Parts[2])); }
+			return !FParse::Param(FCommandLine::Get(), TEXT("PriorNeedleTone")) ? FLinearColor(1.12f, .83f, 1.02f) : FLinearColor(1.f, 1.f, 1.f);
+		}();
+		Ground->SetVectorParameterValue(TEXT("NeedleTone"), Needle);
+		// (-RockFace: steep bare rock on a living world has clefts, broken ledges and joints; -RockFace=form,dark,green: other strengths. A dry world has its own cliffs. Until seen.)
+		static const FLinearColor RockFace = []()
+		{
+			FString Text; TArray<FString> Parts;
+			if (FParse::Value(FCommandLine::Get(), TEXT("-RockFace="), Text, false) && Text.ParseIntoArray(Parts, TEXT(",")) == 3) { return FLinearColor(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), FCString::Atof(*Parts[2])); }
+			return FParse::Param(FCommandLine::Get(), TEXT("RockFace")) ? FLinearColor(.55f, .45f, .6f) : FLinearColor(0.f, 0.f, 0.f);
+		}();
+		Ground->SetVectorParameterValue(TEXT("RockFace"), World != EPlanetArchetype::Desert ? RockFace : FLinearColor(0.f, 0.f, 0.f));
+		// (-SandBeds: the wind's ripples on open sand from the feet to the next dune, Tools/planet/sand_beds.hlsl; -SandBeds=form,tone: other strengths. Until seen.)
+		static const FLinearColor SandBeds = []()
+		{
+			FString Text; TArray<FString> Parts;
+			if (FParse::Value(FCommandLine::Get(), TEXT("-SandBeds="), Text, false) && Text.ParseIntoArray(Parts, TEXT(",")) == 2) { return FLinearColor(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), 0.f); }
+			return FParse::Param(FCommandLine::Get(), TEXT("SandBeds")) ? FLinearColor(1.f, .10f, 0.f) : FLinearColor(0.f, 0.f, 0.f);
+		}();
+		Ground->SetVectorParameterValue(TEXT("SandBeds"), World == EPlanetArchetype::Desert ? SandBeds : FLinearColor(0.f, 0.f, 0.f));
+		// (-ClosedWoods: from near too a painted wood is as closed and as dark as the planted one. Until judged by itself.)
+		// (-StoodWoods, with it: painted crowns that stand, lit and shaded each by itself, Tools/planet/stood_crowns.hlsl. Not seen in the game yet.)
+		static const float Closed = !PlanetUnreal::Bundled(TEXT("ClosedWoods")) ? 0.f : FParse::Param(FCommandLine::Get(), TEXT("StoodWoods")) ? 2.f : FParse::Param(FCommandLine::Get(), TEXT("PriorPaintedAges")) ? 1.f : 1.25f; // (over 1.1: young wood is dense too, seen aslant)
+		Ground->SetScalarParameterValue(TEXT("ClosedWoods"), Closed);
 		// (-FarShape: the painted crowns stand up, and leave the rivers and their banks open. Until judged by itself.)
 		// (Its third part: ripples, pools and torn weed on tidal flats, with -TrueShores.)
 		static const float Tides = FParse::Param(FCommandLine::Get(), TEXT("TrueShores")) ? 1.f : 0.f;
@@ -392,9 +497,9 @@ namespace CountryGround
 			return V;
 		}();
 		Ground->SetVectorParameterValue(TEXT("FarTuft"), Tufts.Get<0>()); Ground->SetVectorParameterValue(TEXT("TuftLow"), Tufts.Get<1>()); Ground->SetVectorParameterValue(TEXT("TuftHigh"), Tufts.Get<2>());
-		// (-FieldGrain=spread,size: the speckle of the drawn grass goes on in the paint behind it, Tools/planet/field_grain.hlsl; .80,.75 is meant. -GrainHue=red,blue,share: the colour
-		// of that grass against its green, and how far the paint takes it on; .885,1.02,1 with the grain, unless said. Off until filmed.)
-		static FLinearColor GrainSun(0.f, 4.f, 0.f); // (-GrainSun=toward,narrow,away: light on the far grass by the angle to the sun; to be measured on the drawn grass first)
+		// (-FieldGrain=spread,size: the speckle of the drawn grass goes on in the paint behind it, Tools/planet/field_grain.hlsl. -PriorFarField: smooth, as before. -GrainHue=red,blue,share: the colour
+		// of that grass against its green, and how far the paint takes it on; .885,1.02,1 with the grain, unless said.)
+		static FLinearColor FieldLight(0.f, 0.f, 0.f); // (-FieldLight=level,upright,through: the far meadow lit as upright blades, not as a floor; measured on the drawn grass with ground/lightfit.py. Not seen in the game yet)
 		static const TPair<FLinearColor, FLinearColor> Grain = []()
 		{
 			auto Three = [](const TCHAR* Name, FLinearColor Or)
@@ -404,11 +509,18 @@ namespace CountryGround
 				return Or;
 			};
 			float End = 480.f; FParse::Value(FCommandLine::Get(), TEXT("-FieldEndM="), End);
-			FLinearColor V = Three(TEXT("-FieldGrain="), FLinearColor(0.f, .75f, End)); V.B = End;
-			GrainSun = Three(TEXT("-GrainSun="), FLinearColor(0.f, 4.f, 0.f));
+			FLinearColor V = Three(TEXT("-FieldGrain="), FLinearColor(FParse::Param(FCommandLine::Get(), TEXT("PriorFarField")) ? 0.f : .80f, .75f, End)); V.B = End;
+			FieldLight = Three(TEXT("-FieldLight="), FLinearColor(0.f, 0.f, 0.f));
 			return TPair<FLinearColor, FLinearColor>(V, Three(TEXT("-GrainHue="), FLinearColor(.885f, 1.02f, 1.f)));
 		}();
-		Ground->SetVectorParameterValue(TEXT("FieldGrain"), Grain.Key); Ground->SetVectorParameterValue(TEXT("GrainHue"), Grain.Value); Ground->SetVectorParameterValue(TEXT("GrainSun"), GrainSun);
+		Ground->SetVectorParameterValue(TEXT("FieldGrain"), Grain.Key); Ground->SetVectorParameterValue(TEXT("GrainHue"), Grain.Value); Ground->SetVectorParameterValue(TEXT("FieldLight"), FieldLight);
+		static const float Frays = []() { float V = 0.f; FParse::Value(FCommandLine::Get(), TEXT("-SnowFray="), V); return FMath::Clamp(V, 0.f, 1.5f); }(); // (country_ground.hlsl; until seen)
+		static const float WallWays = FParse::Param(FCommandLine::Get(), TEXT("WallWays")) || FParse::Param(FCommandLine::Get(), TEXT("RockFace")) ? 1.f : 0.f; // (rock laid from four sides, not two: a face that looks at a corner of the grid had its scan drawn out to nearly twice its length, aslant; until seen)
+		static const FLinearColor CrownLight = []() { FString V; TArray<FString> N; FParse::Value(FCommandLine::Get(), TEXT("-CrownLight="), V, false); V.ParseIntoArray(N, TEXT(",")); return N.Num() == 3 ? FLinearColor(FCString::Atof(*N[0]), FCString::Atof(*N[1]), FCString::Atof(*N[2])) : FLinearColor(0.f, 0.f, 0.f); }(); // (until seen)
+		Ground->SetVectorParameterValue(TEXT("CrownLight"), CrownLight);
+		Ground->SetVectorParameterValue(TEXT("Cures"), FLinearColor(Frays, WallWays, FParse::Param(FCommandLine::Get(), TEXT("SnowWoods")) ? 1.f : 0.f));
 		Ground->SetScalarParameterValue(TEXT("FarGrain"), Paint.Key.A);
+		static const float Floor = []() { float V = PlanetUnreal::Bundled(TEXT("FloorGrain")) ? .8f : 0.f; FParse::Value(FCommandLine::Get(), TEXT("-FloorGrain="), V); return FMath::Clamp(V, 0.f, 1.5f); }(); // (until seen)
+		Ground->SetScalarParameterValue(TEXT("FloorGrain"), Floor);
 	}
 }

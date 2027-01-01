@@ -103,6 +103,11 @@ struct ArrivalView {
 PLANET_API void selectLeaves(const Vec3d& cameraPos, double cameraGroundHeightM, const LodParams& params,
                              std::vector<NodeId>& outLeaves, const ArrivalView* arrival = nullptr);
 
+// Everything that is due from anywhere on the straight way between two eyes, each lowered by the ground under it. Two eyes alone
+// leave a gap between them that is wider than the finest tiles as soon as one flies fast.
+PLANET_API void selectLeavesAlong(const Vec3d& fromPos, double fromGroundHeightM, const Vec3d& toPos, double toGroundHeightM,
+                                  const LodParams& params, std::vector<NodeId>& outLeaves);
+
 // Follow just the radial camera ray. Useful for comparing the current
 // view against a stream request selected before the camera moved.
 PLANET_API NodeId eyeLeaf(const Vec3d& cameraDir, double altitudeM, const LodParams& params);

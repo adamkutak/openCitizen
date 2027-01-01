@@ -107,7 +107,7 @@ namespace FarWoods
 		{
 			for (int32 I = 0; I <= 8; ++I)
 			{
-				if (Land.wildAt(planet::faceUvToDirection(Node.face, Box.u0 + Box.size * I / 8, Box.v0 + Box.size * J / 8)) >= 1.) { continue; }
+				if (Land.lifeAt(planet::faceUvToDirection(Node.face, Box.u0 + Box.size * I / 8, Box.v0 + Box.size * J / 8)) >= 1.) { continue; }
 				for (int32 B = (J - 1) / 4; B <= FMath::Min(J / 4, 1); ++B) { for (int32 A = (I - 1) / 4; A <= FMath::Min(I / 4, 1); ++A) { Out.Held |= 1u << (A + 2 * B); } }
 			}
 		}
