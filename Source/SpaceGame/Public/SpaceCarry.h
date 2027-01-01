@@ -53,6 +53,7 @@ namespace SpaceCarry
 		OutUp = -R*(1.-std::cos(Round))-Rest*std::sin(Round);
 	}
 
+	inline bool bParcelLow = true; // (off with -PriorParcelLow: under the arm, not on a shelf the arm has to climb round)
 	inline const FLoad& LoadOf(ELoad Id)
 	{
 		static const struct FTable
@@ -113,6 +114,14 @@ namespace SpaceCarry
 			}
 		} Table;
 		const int At = static_cast<int>(Id);
+		static const FLoad Low = [&]
+		{
+			FLoad P = Table.Of[static_cast<int>(ELoad::Parcel)]; P.Deep = 18.;
+			P.Keep[1] = On({3.,-.5*P.Deep-.1,1.}, {.34,.22,-.90}, {0.,.95,.30}, .46, {0.,-.71,.71});
+			P.Under = On({-.35*P.Wide,-.5*P.Deep+3.,-.2}, {.45,.89,0.}, {0.,0.,1.}, .18, {-.6,-.4,-.7});
+			return P;
+		}();
+		if (bParcelLow && Id == ELoad::Parcel) { return Low; }
 		return Table.Of[At > 0 && At < static_cast<int>(ELoad::Count) ? At : 0];
 	}
 
@@ -367,7 +376,7 @@ namespace SpaceCarry
 			Pitch = -.8*Lean;
 			break;
 		case EHold::Hip:
-			Goes = {Hip.X+Sign*(16.8+.5*L.Deep), Hip.Y+2., Hip.Z+4.5};
+			Goes = {Hip.X+Sign*((bParcelLow ? 16. : 16.8)+.5*L.Deep), Hip.Y+2., Hip.Z+(bParcelLow ? -4.5 : 4.5)};
 			Turned = Sign*1.5707963; Roll = Sign*-.06;
 			break;
 		case EHold::Hand:

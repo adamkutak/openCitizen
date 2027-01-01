@@ -20,6 +20,8 @@ namespace SpaceDaily
 		const auto Stick = [&](EAct Act, const char* Clip, const double* Enters, int Count) { FTake T{Act, Clip}; T.bStick = true; return In(T, Enters, Count); };
 		const auto Once = [](EAct Act, const char* Clip, const char* Left) { FTake T{Act, Clip, nullptr, Left}; T.bOnce = true; return T; };
 		const auto Won = [](FTake T) { T.bWon = true; return T; };
+		// (There: measured on our own skeleton, Tools/qa/body/captured/everyday.py.)
+		const auto Reach = [](EAct Act, int Step, const char* Clip, const char* Left, double Touch, double Lets, FVec There) { FTake T{Act, Clip, nullptr, Left}; T.First = T.Last = Step; T.Touch = Touch; T.Lets = Lets; T.There = There; return T; };
 		static FTake Table[] = {
 			// (From the CMU motion capture database, mocap.cs.cmu.edu: SourceAssets/captured/cmu, Tools/unreal/import_acts.py.)
 			Drinks(EAct::SipCup), Drinks(EAct::TalkCup),
@@ -29,6 +31,11 @@ namespace SpaceDaily
 			Once(EAct::Yawn, "Acts/MH_Yawn", "Acts/MH_Yawn_L"),
 			// (Cold: they hunch, rub their arms, and blow into their hands.)
 			Won(Once(EAct::WarmHands, "Acts/MH_Freezing", "Acts/MH_Freezing_L")), Won({EAct::RainHug, "Acts/MH_Cold", nullptr, "Acts/MH_Cold_L"}),
+			// (Only the body under single steps: down to a bag or a tool case beside them, and up again.)
+			Won(Reach(EAct::RestBag, 0, "Acts/MH_Bag_Up", "Acts/MH_Bag_Up_L", 1.97, 2.37, {51.,15.,39.})), Won(Reach(EAct::RestBag, 2, "Acts/MH_Bag_Down", "Acts/MH_Bag_Down_L", 1.93, 2.37, {53.,13.,37.})),
+			Won(Reach(EAct::RestToolbox, 0, "Acts/MH_Case_Up", "Acts/MH_Case_Up_L", 1.97, 2.37, {51.,15.,29.})), Won(Reach(EAct::RestToolbox, 2, "Acts/MH_Case_Down", "Acts/MH_Case_Down_L", 1.93, 2.37, {53.,13.,27.})),
+			// (The same case as if it weighed twice as much. In place of those above, which come back with -PriorHeavyCase: so these are not among the Won.)
+			Reach(EAct::RestToolbox, 0, "Acts/MH_Heavy_Up", "Acts/MH_Heavy_Up_L", 2.10, 2.43, {58.,21.,30.}), Reach(EAct::RestToolbox, 2, "Acts/MH_Heavy_Down", "Acts/MH_Heavy_Down_L", 2.10, 2.57, {59.,20.,26.}),
 			// (Nothing from 100STYLE for folded arms, pockets and hands behind the back: there the hands hang in the air before the belly or beside the thighs. Ours get there.)
 		};
 		Count = static_cast<int>(sizeof(Table)/sizeof(Table[0]));
@@ -39,7 +46,21 @@ namespace SpaceDaily
 	{
 		int Count = 0;
 		FTake* All = AllTakes(Count);
-		for (int I = 0; I < Count; ++I) { if (All[I].Act == Id && All[I].Has && Which-- == 0) { return All+I; } }
+		for (int I = 0; I < Count; ++I) { if (All[I].Act == Id && All[I].Has && All[I].First < 0 && Which-- == 0) { return All+I; } }
+		return nullptr;
+	}
+	const FTake* ReachOf(EAct Id, int Step, std::uint32_t Which)
+	{
+		int Count = 0, Fits = 0;
+		FTake* All = AllTakes(Count);
+		const auto Is = [&](const FTake& T) { return T.Act == Id && T.Has && Step >= T.First && Step <= T.Last && T.First >= 0; };
+		bool bTrial = false; // (the heavy case stands in for the light one)
+		for (int I = 0; I < Count; ++I) { bTrial |= Is(All[I]) && !All[I].bWon; }
+		const auto May = [&](const FTake& T) { return Is(T) && !(bTrial && T.bWon); };
+		for (int I = 0; I < Count; ++I) { Fits += May(All[I]); }
+		if (!Fits) { return nullptr; }
+		Which %= static_cast<std::uint32_t>(Fits);
+		for (int I = 0; I < Count; ++I) { if (May(All[I]) && Which-- == 0) { return All+I; } }
 		return nullptr;
 	}
 	FTake* PairTakes(int& Count)

@@ -48,6 +48,8 @@ void SpaceDailyCapture::Load()
 	bTried = true;
 	// (Acts a film has shown better by their recording go by it unless -PriorRecorded says no; the others only with -CaptureActs.)
 	const bool bAll = FParse::Param(FCommandLine::Get(), TEXT("CaptureActs")), bWon = !FParse::Param(FCommandLine::Get(), TEXT("PriorRecorded"));
+	const bool bHeavy = !FParse::Param(FCommandLine::Get(), TEXT("PriorHeavyCase")) && (bAll || bWon); // (up with the knees, and not only with the back)
+	bLooksFirst = !FParse::Param(FCommandLine::Get(), TEXT("PriorLooksFirst")); SpaceCarry::bParcelLow = !FParse::Param(FCommandLine::Get(), TEXT("PriorParcelLow"));
 	if (!bAll && !bWon) { return; }
 	int Count = 0, Pairs = 0;
 	SpaceCarry::FLoadTake* Heavy = SpaceCarry::LoadTakes(Count);
@@ -78,7 +80,7 @@ void SpaceDailyCapture::Load()
 		Take.Has = Has;
 		UE_LOG(LogTemp, Display, TEXT("[capture] %s: standing %d, walking %d, left-handed %d, %.1f s, %d touches, %d beats"), ANSI_TO_TCHAR(ActOf(Take.Act).Words), (Has&HasStand) != 0, (Has&HasWalk) != 0, (Has&(HasStandLeft|HasWalkLeft)) != 0, Take.Length, Take.NumTouches, Take.NumBeats);
 	};
-	for (FTake* All : {TakesToLoad(Count), PairTakes(Pairs)}) { for (int32 I = 0; I < (All == TakesToLoad(Count) ? Count : Pairs); ++I) { if (bAll || All[I].bWon) { Fill(All[I]); } } }
+	for (FTake* All : {TakesToLoad(Count), PairTakes(Pairs)}) { for (int32 I = 0; I < (All == TakesToLoad(Count) ? Count : Pairs); ++I) { if (All[I].Stand && FCStringAnsi::Strstr(All[I].Stand, "MH_Heavy") ? bHeavy : bAll || All[I].bWon) { Fill(All[I]); } } }
 }
 
 const UAnimSequence* SpaceDailyCapture::Stand(const FSpaceDailyPose& Pose, float& Share, float& At, const bool bOld)

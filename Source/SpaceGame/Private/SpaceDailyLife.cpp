@@ -834,7 +834,8 @@ bool FSpaceDailyLife::Fetch(ASpaceNpc& Who, const double Dt)
 	if (Fetching == 1)
 	{
 		const FTransform Own(FRotationMatrix::MakeFromXZ(Who.Facing, Who.Up).ToQuat(), Who.FloorAt);
-		const auto Reach = [](const FVector& P) { return P.X > -6. && P.X < 46. && FMath::Abs(P.Y) > 12. && FMath::Abs(P.Y) < 48.; };
+		// (It stands up to 40 cm to the side, clear of the knee, and they drift a little: with 48 they would turn back to a bag at their own foot.)
+		const auto Reach = [](const FVector& P) { return P.X > -6. && P.X < 46. && FMath::Abs(P.Y) > 12. && FMath::Abs(P.Y) < 56.; };
 		if (bResting && !Routine.Stopping())
 		{
 			// It is what they were doing: only sooner. (Unless they have turned or gone on from it since: then it is let go, and
@@ -1412,6 +1413,7 @@ bool FSpaceDailyLife::Tick(ASpaceNpc& Who, USpaceAnimInstance& Pose, const doubl
 	if (Life.bDuty && !bAlarm && At != EWhere::None) { Now.bStop = Life.Serve(Who, Dt); }
 	if (StillHeld(Life.Routine.Act()) && !bAlarm && PostureAt(At, false) != Seated) { Now.bStop = false; }
 	const bool bHeld = Life.Routine.Act() == EAct::HandOver && (Life.Routine.Now().Item[0] == EItem::Glass || Life.Routine.Now().Item[1] == EItem::Glass);
+	if (Life.bWork) { Now.Board = FVector::DotProduct((Life.Base.IsValid() ? Life.Base->GetComponentTransform().TransformPosition(Life.WorkLocal.GetLocation()) : Life.WorkLocal.GetLocation())-Who.FloorAt, Who.Up); }
 	Life.Routine.Advance(Dt, Now);
 	if (bHeld && Life.Routine.Act() == EAct::HandOver && !Now.bStop && !Now.bHurry && Life.Routine.Now().Item[0] == EItem::None && Life.Routine.Now().Item[1] == EItem::None)
 	{
