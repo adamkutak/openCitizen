@@ -63,7 +63,6 @@ namespace SpaceBody
 			}
 		}
 
-	private:
 		/** The wrist to a place, the elbow as near as it can stay to where it was. */
 		static void Bring(FPose& P, int Side, const FV& Wrist, const FQ& HandTurn)
 		{

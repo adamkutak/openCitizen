@@ -19,8 +19,8 @@ namespace
 	UAnimSequence* Named(const char* Name)
 	{
 		const FString Path = FString(TEXT("/Game/Animation/MetaHuman/Retargeted/"))+ANSI_TO_TCHAR(Name);
-		UAnimSequence* Found = LoadObject<UAnimSequence>(nullptr, *(Path+TEXT(".")+FPaths::GetBaseFilename(Path)));
-		if (!Found) { UE_LOG(LogTemp, Warning, TEXT("[capture] %s is missing: that goes by its plan"), *Path); }
+		UAnimSequence* Found = LoadObject<UAnimSequence>(nullptr, *(Path+TEXT(".")+FPaths::GetBaseFilename(Path)), nullptr, LOAD_NoWarn|LOAD_Quiet);
+		if (!Found) { UE_LOG(LogTemp, Display, TEXT("[capture] %s is not in the game: that goes by its plan"), *Path); }
 		return Found;
 	}
 
@@ -46,10 +46,12 @@ void SpaceDailyCapture::Load()
 	static bool bTried = false;
 	if (bTried) { return; }
 	bTried = true;
-	if (!FParse::Param(FCommandLine::Get(), TEXT("CaptureActs"))) { return; }
+	// (Acts a film has shown better by their recording go by it unless -PriorRecorded says no; the others only with -CaptureActs.)
+	const bool bAll = FParse::Param(FCommandLine::Get(), TEXT("CaptureActs")), bWon = !FParse::Param(FCommandLine::Get(), TEXT("PriorRecorded"));
+	if (!bAll && !bWon) { return; }
 	int Count = 0, Pairs = 0;
 	SpaceCarry::FLoadTake* Heavy = SpaceCarry::LoadTakes(Count);
-	for (int32 I = 0; I < Count; ++I)
+	for (int32 I = 0; bAll && I < Count; ++I)
 	{
 		SpaceCarry::FLoadTake& Take = Heavy[I];
 		FClips& Mine = Loads().Add(static_cast<int32>(Take.Load));
@@ -76,7 +78,7 @@ void SpaceDailyCapture::Load()
 		Take.Has = Has;
 		UE_LOG(LogTemp, Display, TEXT("[capture] %s: standing %d, walking %d, left-handed %d, %.1f s, %d touches, %d beats"), ANSI_TO_TCHAR(ActOf(Take.Act).Words), (Has&HasStand) != 0, (Has&HasWalk) != 0, (Has&(HasStandLeft|HasWalkLeft)) != 0, Take.Length, Take.NumTouches, Take.NumBeats);
 	};
-	for (FTake* All : {TakesToLoad(Count), PairTakes(Pairs)}) { for (int32 I = 0; I < (All == TakesToLoad(Count) ? Count : Pairs); ++I) { Fill(All[I]); } }
+	for (FTake* All : {TakesToLoad(Count), PairTakes(Pairs)}) { for (int32 I = 0; I < (All == TakesToLoad(Count) ? Count : Pairs); ++I) { if (bAll || All[I].bWon) { Fill(All[I]); } } }
 }
 
 const UAnimSequence* SpaceDailyCapture::Stand(const FSpaceDailyPose& Pose, float& Share, float& At, const bool bOld)

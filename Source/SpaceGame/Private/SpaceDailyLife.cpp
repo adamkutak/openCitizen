@@ -1,4 +1,5 @@
 #include "SpaceDailyLife.h"
+#include "SpaceBodyLivingPlay.h"
 #include "SpaceBodySwing.h"
 #include "SpaceCarryLife.h"
 #include "SpaceQuarterPatrons.h"
@@ -1431,7 +1432,17 @@ bool FSpaceDailyLife::Tick(ASpaceNpc& Who, USpaceAnimInstance& Pose, const doubl
 	}
 
 	Life.See(Who, At, Speed);
+	const bool bShowed = Life.Out->Shown.On();
 	Life.Out->Shown = Life.Routine.Now();
+	if (SpaceLiving::Seats())
+	{
+		// (Hands in the lap or on the edge of the seat: the recording of people who sit has them on their own thighs, with a back and a head that live. The act only says how long.)
+		const EAct Is = Life.Out->Shown.Act;
+		const bool bJust = Is == EAct::BenchRest || Is == EAct::BenchEdge || Is == EAct::BenchLean;
+		Life.JustSits = bJust && !bShowed ? 1. : !bJust && !Life.Out->Shown.On() ? 0. : FMath::Clamp(Life.JustSits+(bJust ? Dt : -Dt)/.9, 0., 1.);
+		if (bJust && Life.JustSits >= 1.) { Life.Out->Shown = {}; }
+		else if (Life.JustSits > 0.) { Life.Out->Shown.Weight *= 1.-FMath::SmoothStep(0., 1., Life.JustSits); }
+	}
 	// (Looking about is done along the street and not at the roofs, and a ship coming down is seen under the hand with the head half as far back. -EyesLevel, until a film has shown it better.)
 	static const bool bEyesLevel = FParse::Param(FCommandLine::Get(), TEXT("EyesLevel"));
 	if (double& Nod = Life.Out->Shown.Body.Nod; bEyesLevel && Nod < 0.) { Nod *= Life.Out->Shown.Act == EAct::LookAround ? .25 : Life.Out->Shown.Act == EAct::WatchSky ? .47 : 1.; }
