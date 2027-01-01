@@ -19,9 +19,18 @@ namespace SpaceDaily
 		const auto Tells = [&](const char* Clip, const char* Left, const double* Enters, int Count) { FTake T{EAct::TalkHands, Clip, nullptr, Left}; T.bTells = true; return In(T, Enters, Count); };
 		const auto Stick = [&](EAct Act, const char* Clip, const double* Enters, int Count) { FTake T{Act, Clip}; T.bStick = true; return In(T, Enters, Count); };
 		const auto Once = [](EAct Act, const char* Clip, const char* Left) { FTake T{Act, Clip, nullptr, Left}; T.bOnce = true; return T; };
+		static const FTouch Bites[] = {{0, -9., 99., .5, .5, Acts::M(Acts::Pocket), EDo::Still, true, true}, {1, 1.15, 1.6, .35, .35, Acts::RollMouth, EDo::Bite}, {1, 3.72, 4.12, .35, .35, Acts::RollMouth, EDo::Bite}};
+		static const FTouch Akimbo[] = {{0, .65, 5.1, .3, .3, Acts::M(Acts::OnHip)}, {1, .65, 5.1, .3, .3, Acts::OnHip}};
+		static const FTouch Swigs[] = {{1, 3.8, 5.3, .45, .4, Acts::FlaskMouth, EDo::Sip}, {1, 7.6, 8.9, .45, .4, Acts::FlaskMouth, EDo::Sip}};
+		static const double Bite[] = {.3, 2.9, 5.2};
 		const auto Won = [](FTake T) { T.bWon = true; return T; };
+		const auto With = [](FTake T, const FTouch* Touches, int Count) { T.Touches = Touches; T.NumTouches = Count; return T; };
+		const auto OnThem = [](FTake T) { T.bOnBody = true; return T; };
 		// (There: measured on our own skeleton, Tools/qa/body/captured/everyday.py.)
 		const auto Reach = [](EAct Act, int Step, const char* Clip, const char* Left, double Touch, double Lets, FVec There) { FTake T{Act, Clip, nullptr, Left}; T.First = T.Last = Step; T.Touch = Touch; T.Lets = Lets; T.There = There; return T; };
+		// (Over a counter: straight on, and to one side.)
+		const auto Near = [&](EAct Act, int First, int Last) { FTake T = Reach(Act, First, "Acts/MH_Reach_105", "Acts/MH_Reach_105_L", .83, 1.30, {11.,64.,107.}); T.Last = Last; T.Face = -.24; T.Bows = .08; return Won(T); };
+		const auto Aside = [&](EAct Act, int First, int Last) { FTake T = Reach(Act, First, "Acts/MH_Reach_103", "Acts/MH_Reach_103_L", .77, 1.00, {21.,63.,108.}); T.Last = Last; T.Face = -.31; T.Bows = .36; return Won(T); };
 		static FTake Table[] = {
 			// (From the CMU motion capture database, mocap.cs.cmu.edu: SourceAssets/captured/cmu, Tools/unreal/import_acts.py.)
 			Drinks(EAct::SipCup), Drinks(EAct::TalkCup),
@@ -29,6 +38,14 @@ namespace SpaceDaily
 			// (Those with the right hand above the left all along and its thumb up, as our people hold a broom. In MH_Sweep_2 the hands change over, in MH_Mop the upper thumb points down: our mop would stand on its handle.)
 			Stick(EAct::Sweep, "Acts/MH_Sweep_1", Sweep1, 1), Stick(EAct::Sweep, "Acts/MH_Sweep_3_L", Sweep3, 2),
 			Once(EAct::Yawn, "Acts/MH_Yawn", "Acts/MH_Yawn_L"),
+			// (Short ones that begin and end at ease on the very spots where the engine's idle stands: Tools/qa/body/captured/everyday.py. Left-handed is as it was filmed for the look at the wrist: ours wear it on the left.)
+			Won(In(With({EAct::EatRoll, "Acts/MH_Eat_Roll", nullptr, "Acts/MH_Eat_Roll_L"}, Bites, 3), Bite, 3)), Won(Once(EAct::WristCheck, "Acts/MH_Wrist_L", "Acts/MH_Wrist")),
+			Won(OnThem(With(Once(EAct::Hips, "Acts/MH_Akimbo", "Acts/MH_Akimbo_L"), Akimbo, 2))),
+			Won(Once(EAct::Wave, "Acts/MH_Wave", "Acts/MH_Wave_L")), Won(With(Once(EAct::SipFlask, "Acts/MH_Flask", "Acts/MH_Flask_L"), Swigs, 2)),
+			// (The engine's own, as it is: out of its idle, leaning over to look, and into it again.)
+			Won(Once(EAct::ShopLean, "Locomotion/Walk/MH_M_Relaxed_Stand_Idle_Break_v09", "Locomotion/Walk/MH_M_Relaxed_Stand_Idle_Break_v09")),
+			// (Only the body under single reaches over a counter.)
+			Near(EAct::Stock, 0, 0), Aside(EAct::Stock, 2, 3), Aside(EAct::Serve, 1, 1),
 			// (Cold: they hunch, rub their arms, and blow into their hands.)
 			Won(Once(EAct::WarmHands, "Acts/MH_Freezing", "Acts/MH_Freezing_L")), Won({EAct::RainHug, "Acts/MH_Cold", nullptr, "Acts/MH_Cold_L"}),
 			// (Only the body under single steps: down to a bag or a tool case beside them, and up again.)

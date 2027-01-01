@@ -49,7 +49,7 @@ and redistributed.
   > The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.
 - **Changed:** fitted to our people, cut, and kept as a small table in `Source/SpaceGame/Private/SpaceFightRiseData.h` and `SpaceFightFallData.h`
 
-### Everyday Acts (waiting, talking, telling, drinking, sweeping, mopping, wiping, carrying, stairs, single steps aside, sitting, being cold) — CMU Graphics Lab Motion Capture Database
+### Everyday Acts (waiting, talking, telling, drinking, sweeping, mopping, wiping, carrying, stairs, single steps aside, sitting, being cold, eating, waving, a look at the wrist, hands on the hips, reaching over a counter) — CMU Graphics Lab Motion Capture Database
 - **Source, license and attribution:** as above
 - **Changed:** cleaned, cut, joined to loops, feet planted, fitted to our skeleton (`Tools/qa/body/captured/`); the clips come with the asset package, not with this repository
 

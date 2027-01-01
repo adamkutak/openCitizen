@@ -256,7 +256,7 @@ namespace SpaceDaily
 	inline bool bLooksFirst = true; // at a thing, before they bend for it (off with -PriorLooksFirst)
 
 	/** A hand that has to be somewhere while the clip runs: there from one second to another, on its way before and after. */
-	struct FTouch { int Hand = 1; double From = 0., To = 0., In = .35, Out = .35; FHand At; EDo Do = EDo::Still; };
+	struct FTouch { int Hand = 1; double From = 0., To = 0., In = .35, Out = .35; FHand At; EDo Do = EDo::Still; bool bLies = false, bRests = false; }; // (lies: there all along, and no reason to stay; rests: where this hand is whenever it is at nothing else)
 	/** When something is taken, put down or passed over (EEvent). */
 	struct FBeat { double At = 0.; std::uint16_t Event = 0; };
 	/** An act by somebody who really did it (SpaceDailyTakes.h). */
@@ -271,6 +271,7 @@ namespace SpaceDaily
 		bool bWon = false;       // a film has shown it better than its plan: on by itself (off with -PriorRecorded)
 		// Only the body under steps First to Last of the plan (a bag set down): the hand is there from Touch to Lets, its palm about at There (to its own side, ahead, above the soles).
 		int First = -1, Last = -1; double Touch = 0., Lets = 0.; FVec There;
+		double Face = 0., Bows = 0.; // where their head was turned to just then, to the hand's side and down (radians)
 		const FTouch* Touches = nullptr; int NumTouches = 0;
 		const FBeat* Beats = nullptr; int NumBeats = 0;
 		const double* Leaves = nullptr; int NumLeaves = 0; // when they may break off; none: whenever no hand is at anything
@@ -474,7 +475,7 @@ namespace SpaceDaily
 			if (Idle()) { return; }
 			Shown.Weight = 1.;
 			Into = Travel;
-			if (bTaking) { Shown.Clip = {Take, 1., Start, Shown.Mirrored}; Shown.Body = {}; for (int I = 0; I < 2; ++I) { Shown.Hand[I].From = Shown.Hand[I].To = Free(I); Shown.Hand[I].T = 1.; } return; }
+			if (bTaking) { Shown.Clip = {Take, 1., Start, Shown.Mirrored}; Shown.Body = {}; for (int I = 0; I < 2; ++I) { Shown.Hand[I].From = Shown.Hand[I].To = Idles(I); Shown.Hand[I].T = 1.; } return; }
 			Shown.Hand[0] = {Goal[0], Goal[0], 1.}; Shown.Hand[1] = {Goal[1], Goal[1], 1.};
 			From = Shown.Body = Aim.Body;
 		}
@@ -537,6 +538,13 @@ namespace SpaceDaily
 			const FTake& T = *Shown.Clip.Of; const double At = Shown.Clip.At;
 			if (!bLooksFirst) { return; }
 			const double Out = std::hypot(T.There.X, T.There.Y);
+			if (T.Touch < 1.2)
+			{
+				// (At a table the head went the other way as the arm went out. Here it stays with the hand till that has it.)
+				const double Most = .7*Ease(At/.5)*(1.-Ease((At-T.Lets-.05)/.55));
+				Shown.Body.Nod += Most*(std::atan2(150.-T.There.Z, Out)-T.Bows); Shown.Body.Glance += (Shown.Clip.bLeft ? -1. : 1.)*Most*(std::atan2(T.There.X, T.There.Y)-T.Face);
+				return;
+			}
 			if (Under != Shown.Clip.Of || bGone) { return; }
 			const double Much = .62*Ease(At/.45)*(1.-Ease((At-T.Touch+.95)/.7));
 			Shown.Body.Nod += Much*std::atan2(150.-T.There.Z, Out); Shown.Body.Glance += (Shown.Clip.bLeft ? -1. : 1.)*Much*std::atan2(T.There.X, T.There.Y);
@@ -603,6 +611,12 @@ namespace SpaceDaily
 		void Clear() { const FShown::FClip Clip = Shown.Clip; const bool bUp = bUpright, bGoes = bOnFoot; *this = {}; Shown.Clip = Clip; bUpright = bUp; bOnFoot = bGoes; }
 		/** A hand the clip has, closed round whatever is in it. */
 		FHand Free(int Side) const { FHand H; if (Shown.Item[Side] != EItem::None) { H.Close = GripOf(Shown.Item[Side]).Close; H.Held = Shown.Item[Side]; } return H; }
+		/** Where a hand of theirs is while the clip has it at nothing: where theirs was, or where ours belongs if they had something else in it. */
+		FHand Idles(int Side) const
+		{
+			for (int I = 0; Take && !bOnFoot && I < Take->NumTouches; ++I) { const FTouch& T = Take->Touches[I]; if (T.bRests && (Shown.Mirrored ? 1-T.Hand : T.Hand) == Side) { return Shown.Mirrored ? Mirror(T.At) : T.At; } }
+			return Free(Side);
+		}
 
 		/** Whether the clip can begin now: there is one for how they stand or go, and they have in the hand what it begins with. */
 		bool CanTake(const FNow& Now) const
@@ -627,7 +641,7 @@ namespace SpaceDaily
 			bTaking = Reached = true;
 			Aim = FStep{};
 			Into = 0.; Travel = .6; Stay = 1.e6;
-			for (int I = 0; I < 2; ++I) { Shown.Hand[I].To = Goal[I] = Free(I); Shown.Hand[I].T = 0.; Way[I] = 0.; }
+			for (int I = 0; I < 2; ++I) { Shown.Hand[I].To = Goal[I] = Idles(I); Shown.Hand[I].T = 0.; Way[I] = 0.; }
 			// (Where nothing has to happen in order, nobody begins at the beginning: two neighbours would be in step.)
 			Start = Take->NumBeats > 0 || Take->bOnce ? 0. : Take->NumEnters > 0 ? Take->Enters[static_cast<int>(Roll()*(Take->NumEnters-.001))] : Roll()*Take->Length;
 			StopFor = 0.;
@@ -664,24 +678,25 @@ namespace SpaceDaily
 			for (int Side = 0; Side < 2; ++Side)
 			{
 				FReach& Hand = Shown.Hand[Side];
-				if (Begun < 1.) { Hand.To = Goal[Side] = Free(Side); Hand.T = Begun; continue; }
+				if (Begun < 1.) { Hand.To = Goal[Side] = Idles(Side); Hand.T = Begun; continue; }
 				// The strongest touch of this hand just now; on foot there is none.
 				double Much = 0.;
 				const FTouch* Best = nullptr;
 				for (int I = 0; I < Take->NumTouches && !Now.bWalking && bMine; ++I)
 				{
 					const FTouch& T = Take->Touches[I];
-					if ((Clip.bLeft ? 1-T.Hand : T.Hand) != Side) { continue; }
+					if (T.bRests || (Clip.bLeft ? 1-T.Hand : T.Hand) != Side) { continue; }
 					// (One that reaches over the end of the loop goes on at its beginning.)
 					const double At = Clip.At < T.From-T.In-.01 ? Clip.At+Take->Length : Clip.At;
 					const double W = Ease((At-(T.From-T.In))/std::max(T.In, .05))*Ease((T.To+T.Out-At)/std::max(T.Out, .05));
 					if (W > Much) { Much = W; Best = &T; }
 				}
-				Hand.From = Free(Side);
+				Hand.From = Idles(Side);
 				if (Best) { Hand.To = Clip.bLeft ? Mirror(Best->At) : Best->At; }
 				else if (Way[Side] <= 0.) { Hand.To = Hand.From; }
 				// (A clip that jumps to its other place, or a walk that begins, lets go of nothing in one frame.)
-				Way[Side] = Much > Way[Side] ? std::min(Much, Way[Side]+Dt/.12) : std::max(Much, Way[Side]-Dt/.12);
+				const double Quick = Dt/(Best && Best->bLies ? .35 : .2);
+				Way[Side] = Much > Way[Side] ? std::min(Much, Way[Side]+Quick) : std::max(Much, Way[Side]-Quick);
 				Hand.T = Way[Side];
 				Goal[Side] = Hand.To;
 				if (Best && Best->Do != EDo::Still && Way[Side] > .5)
@@ -694,7 +709,7 @@ namespace SpaceDaily
 					Move(Best->Do, std::clamp(At-Best->From, 0., Stay), Ease((Way[Side]-.5)/.5), Hand.To, Other, Side ? 1. : -1.);
 					Shown.Body = Body; Stay = Was_;
 				}
-				bBusy |= Way[Side] > .02;
+				bBusy |= Way[Side] > .02 && !(Best && Best->bLies);
 			}
 			if (Take->bOnce && bMine && Clip.At > Take->Length-.5) { bDone = bEnding = true; }
 			if (Begun < 1. || bBusy) { return; }
@@ -708,7 +723,8 @@ namespace SpaceDaily
 		void Leave(const FNow& Now)
 		{
 			bTaking = false;
-			for (int I = 0; I < 2; ++I) { Shown.Hand[I].From = Shown.Hand[I].To = Goal[I] = Free(I); Shown.Hand[I].T = 1.; }
+			// (From where it lies, if it does.)
+			for (int I = 0; I < 2; ++I) { const FHand At = Way[I] > .5 ? Goal[I] : Idles(I); Shown.Hand[I].From = Shown.Hand[I].To = Goal[I] = At; Shown.Hand[I].T = 1.; }
 			Next(Now);
 		}
 
