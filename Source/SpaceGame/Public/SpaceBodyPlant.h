@@ -18,6 +18,7 @@ namespace SpaceBody
 		bool bLeads = true;          // (-PriorCoverFeet)
 		bool bAgain = false;         // the same frame once more, with a new body in the old one's stance: it has got nowhere meanwhile, and its feet may be a whole step out
 
+		bool bEdges = false;         // on a flight, at rest: between where a foot is and where it is due there may be an edge. Its height waits for the step then (off with -PriorOneTread)
 		bool bTake = false;          // a captured take of steps plays: what is left over comes in with the performer's own steps, not with one more of ours (-TakeFeet)
 		bool bShifts = false;        // at rest the weight goes over onto the one foot before the other is lifted (not with -PriorShift; nobody's own eyes)
 		FV Lean;                     // how far the hips are over for it, in the body's space
@@ -66,7 +67,8 @@ namespace SpaceBody
 				FFoot& F = Foot[S];
 				const FV Due = Body.At(Raw.B[Of(Ball, S)].T); const FQ DueTurn = (Body.R*Raw.B[Of(SpaceBody::Foot, S)].R).Unit();
 				const double Pace = (Due-F.Raw).Size()/Dt;
-				const bool bLeaps = bLed ? (Due-F.Raw-F.RawSpeed*Dt).Size() > 22. : bJoin || Pace > 480.+3.2*In.Speed || (DueTurn*F.RawTurn.Inv()).Unit().Vec().Size() > Whirl*Dt; // (nor does a foot swing like that)
+				const bool bOther = bEdges && std::abs((Due-F.Raw).Dot(Up)) > 5.; // (another tread, however slow the picture)
+				const bool bLeaps = bOther || (bLed ? (Due-F.Raw-F.RawSpeed*Dt).Size() > 22. : bJoin || Pace > 480.+3.2*In.Speed || (DueTurn*F.RawTurn.Inv()).Unit().Vec().Size() > Whirl*Dt); // (nor does a foot swing like that)
 				const double Tall = (Due-Body.T).Dot(Up);
 				if (Goes <= 0.) { F.Floor = Tall; } else { F.Floor = std::min(F.Floor, Tall); }
 				// (A foot that has come down as they stop stays there, whatever speed the walk still had for it.)
@@ -93,7 +95,10 @@ namespace SpaceBody
 				if (F.Age < F.Takes)
 				{
 					F.Age += Dt; const double T = std::clamp(F.Age/F.Takes, 0., 1.);
-					F.Off = F.From*(1.-FFeet::Ease5(T))+Ahead*FFeet::Ease5(T); F.Turn = F.FromTurn*(1.-FFeet::Ease5(T)); F.High = 16.*T*T*(1.-T)*(1.-T)*std::min(5., 1.2+.22*F.Wide);
+					F.Off = F.From*(1.-FFeet::Ease5(T))+Ahead*FFeet::Ease5(T);
+					// (Up first and then over, and down only behind the edge.)
+					if (const double Rises = F.From.Dot(Up); bEdges && std::abs(Rises) > 5.) { F.Off += Up*(Rises*(1.-FFeet::Ease5(std::clamp(Rises < 0. ? T/.6 : (T-.4)/.6, 0., 1.)))-F.Off.Dot(Up)); }
+					F.Turn = F.FromTurn*(1.-FFeet::Ease5(T)); F.High = 16.*T*T*(1.-T)*(1.-T)*std::min(5., 1.2+.22*F.Wide);
 				}
 				else
 				{
@@ -107,7 +112,8 @@ namespace SpaceBody
 						// (Of a foot that stands only its height comes in: the floor is where it is.)
 						const FV Was = F.Off;
 						F.Off = (F.Off+A*Dt)*E; F.Drift = F.Off*-Fast+A*E;
-						if (F.bDown) { F.Off = Was+Up*(F.Off-Was).Dot(Up); F.Drift = Up*F.Drift.Dot(Up); }
+						if (F.bDown && bEdges && std::abs(Was.Dot(Up)) > 5.) { F.Off = Was; F.Drift = {}; }
+						else if (F.bDown) { F.Off = Was+Up*(F.Off-Was).Dot(Up); F.Drift = Up*F.Drift.Dot(Up); }
 					}
 					const FV Lacks = F.Off-Ahead; const bool bOver = Ahead.Size() > 1.;
 					const bool bTurn1 = !bOver || S == First || ((Foot[1-S].Off-Ahead).Size() < 4. && Ahead.Size() < .42*AllAhead); // (the one on that side first; the other once the weight is over that)
@@ -127,7 +133,7 @@ namespace SpaceBody
 				}
 				if (F.Off.Size() < .15 && F.Turn.Size() < .01 && !(bStays && F.bDown)) { F.Off = F.Turn = {}; }
 				// (Never lower than the new motion has the lower of its feet: that is the floor.)
-				if (const double Under = Least-(Due+F.Off-Body.T).Dot(Up); Under > 0. && F.Off.Dot(Up) < 0.) { F.Off += Up*std::min(Under, -F.Off.Dot(Up)); }
+				if (const double Under = Least-(Due+F.Off-Body.T).Dot(Up); Under > 0. && F.Off.Dot(Up) < 0. && !bEdges) { F.Off += Up*std::min(Under, -F.Off.Dot(Up)); }
 				// (What is left over of the old height comes on top of a foot that is lifted anyway, and a small step went up to the knee: it lifts nothing by itself.)
 				if (const double Lift = F.Off.Dot(Up); bLowStep && Lift > 0.) { F.Off = F.Off-Up*(Lift-std::clamp((F.At-Body.T).Dot(Up)-Tall, 0., Lift)); }
 				const FV At = Due+F.Off+Up*F.High+(F.Age < F.Takes ? F.Round*Bulge(F.Age/F.Takes) : FV{});
