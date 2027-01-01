@@ -959,6 +959,7 @@ void ASpaceCharacter::Tick(const float DeltaSeconds)
 		}
 	}
 	SpaceGunCounter::Show(Rifle, Rounds, MaxMagazineRounds());
+	SpaceGunCounter::Show(Pistol, Rounds, MaxMagazineRounds(), true); // (one count for both guns)
 	if (PanelStroke.Active() && (!Planet || bRiding || bSeatedInShip || IsHidden()))
 	{
 		// A vehicle owns the pose until dismount, even if that happens
