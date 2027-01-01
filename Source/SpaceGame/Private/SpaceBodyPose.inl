@@ -107,6 +107,7 @@ struct FBodyLast
 
 	SpaceBody::FHold Hold;
 	SpaceBody::FPalm Palm;
+	SpaceBody::FPocket Pocket;
 	SpaceBody::FLies Lies; SpaceBody::FPose LaidCame; bool bLaidCame = false; // (for the tape: how they came to it)
 	SpaceBody::FShape Shape;
 	FName ShapeName = TEXT("?");
@@ -212,7 +213,7 @@ struct FBodyLast
 
 	/** Run last: feet that would jump step instead (SpaceBodyFeet.h), weight (SpaceBodyEase.h), then arms that ended up inside the body come out of it (SpaceBodyHold.h). */
 	/** (combat) Nothing of what it carried over holds any more: they have been on the ground meanwhile, where this does not run. */
-	void Anew() { Sink.bFresh = Weight.bFresh = Feet.bFresh = Rest.bFresh = Legs.bFresh = Stairs.bFresh = Level.bFresh = Hold.bFresh = Palm.bFresh = Hinge.bFresh = Pace.bFresh = Wrist.bFresh = Knee.bFresh = Neck.bFresh = Round.bFresh = Bearing.bFresh = Swivel.bFresh = Heft.bFresh = Reach.bFresh = Manner.bFresh = Stance.bFresh = Seat.bFresh = Carry.bFresh = Slack.bFresh = Upright.bFresh = true; Kept = {}; }
+	void Anew() { Sink.bFresh = Weight.bFresh = Feet.bFresh = Rest.bFresh = Legs.bFresh = Stairs.bFresh = Level.bFresh = Hold.bFresh = Palm.bFresh = Pocket.bFresh = Hinge.bFresh = Pace.bFresh = Wrist.bFresh = Knee.bFresh = Neck.bFresh = Round.bFresh = Bearing.bFresh = Swivel.bFresh = Heft.bFresh = Reach.bFresh = Manner.bFresh = Stance.bFresh = Seat.bFresh = Carry.bFresh = Slack.bFresh = Upright.bFresh = true; Kept = {}; }
 
 	/** An arm laid through a thigh or into the ribs of somebody on the ground is laid beside them instead (SpaceBodyLies.h). */
 	bool Lay(FCompactPose& Pose, const FSmartObjectPoseParams& Params, const FSpaceRidePose& Laid, const FNow& Now)
@@ -388,6 +389,9 @@ struct FBodyLast
 				Slack.Own = Own(Self ? Self : Who); Slack.bWalks = !bPriorWalkArms; Slack.Solve(After, Shape, In);
 			}
 			Hold.Solve(After, Shape, In);
+			// (-PriorDeepPockets: the hand hung outside the cloth.)
+			static const bool bPockets = !FParse::Param(FCommandLine::Get(), TEXT("PriorDeepPockets"));
+			if (bPockets) { Pocket.Solve(After, Shape, In); }
 		}
 		// (Nothing moves by this: only how arms and legs are rolled about themselves.)
 		static const bool bPriorHinge = FParse::Param(FCommandLine::Get(), TEXT("PriorHinge"));

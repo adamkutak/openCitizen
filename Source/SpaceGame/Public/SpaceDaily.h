@@ -253,6 +253,8 @@ namespace SpaceDaily
 	};
 	const FAct& ActOf(EAct Id); // SpaceDailyActs.h
 
+	inline bool bLooksFirst = true; // at a thing, before they bend for it (off with -PriorLooksFirst)
+
 	/** A hand that has to be somewhere while the clip runs: there from one second to another, on its way before and after. */
 	struct FTouch { int Hand = 1; double From = 0., To = 0., In = .35, Out = .35; FHand At; EDo Do = EDo::Still; };
 	/** When something is taken, put down or passed over (EEvent). */
@@ -266,6 +268,9 @@ namespace SpaceDaily
 		bool bTells = false;     // only while they have the word
 		bool bStick = false;     // both hands have one long thing, its head on the ground (the upper one is the right hand's, or the left's of the left-handed)
 		bool bOnce = false;      // to its end and no further
+		bool bWon = false;       // a film has shown it better than its plan: on by itself (off with -PriorRecorded)
+		// Only the body under steps First to Last of the plan (a bag set down): the hand is there from Touch to Lets, its palm about at There (to its own side, ahead, above the soles).
+		int First = -1, Last = -1; double Touch = 0., Lets = 0.; FVec There;
 		const FTouch* Touches = nullptr; int NumTouches = 0;
 		const FBeat* Beats = nullptr; int NumBeats = 0;
 		const double* Leaves = nullptr; int NumLeaves = 0; // when they may break off; none: whenever no hand is at anything
@@ -273,6 +278,7 @@ namespace SpaceDaily
 		double Length = 0.;      // these two are filled in by the game once the clips are there
 		unsigned Has = 0;        // 1 standing, 2 walking, 4 and 8 the same left-handed
 	};
+	const FTake* ReachOf(EAct Id, int Step, std::uint32_t Which = 0); // the recorded body under this step of the plan (one of those there are), or null
 	const FTake* TakeOf(EAct Id, int Which = 0); // the so-manieth of those whose clips are in the game, or null
 	FTake* TakesToLoad(int& Count);
 	/** Two who really spoke with one another: whoever listens and whoever tells, one after the other in the table. Begun together, once through. */
@@ -302,6 +308,7 @@ namespace SpaceDaily
 		bool bSpeaking = false, bListening = false;
 		bool bWalking = false;
 		bool bUpright = true; // on their feet, and leaning on nothing
+		double Board = -1.; // how high above the soles the place of work is; -1: not known
 	};
 
 	inline FHand Mirror(FHand H)
@@ -476,7 +483,7 @@ namespace SpaceDaily
 		{
 			Dt = std::clamp(Dt, 0., .1);
 			bOnFoot = Now.bWalking; bUpright = Now.bUpright;
-			if (!bTaking || Now.bHurry) { FadeClip(Dt); }
+			if (!bTaking || Now.bHurry) { FadeClip(Dt, Now.bHurry); }
 			if (Idle())
 			{
 				Shown.Weight = std::max(0., Shown.Weight-Dt/.45);
@@ -497,6 +504,8 @@ namespace SpaceDaily
 			if (Now.bStop && !bEnding) { bEnding = true; Stay = std::min(Stay, Into > Travel ? Into-Travel+Release() : .15); }
 			// (They have stopped, or set off: what belongs to the other is not held to its end.)
 			if (!bEnding && !bGone && (Aim.When == EWhen::OnFoot || Aim.When == EWhen::Stood) && !Fits(Aim, Now)) { Stay = std::min(Stay, Into > Travel ? Into-Travel+Release() : .15); Aim.When = EWhen::Any; }
+			// (The first step was chosen before anybody said how high the place is, or the last act's clip was still going: the hands wait for that, for half a second at most.)
+			if (bAsks) { Reach(Now); if (bAsks) { Into = 0.; } }
 			if (!Reached && Into >= Travel) { Reached = true; Happen(Aim.Event); }
 			if (Into >= Travel+Stay)
 			{
@@ -518,17 +527,78 @@ namespace SpaceDaily
 			Shown.Flow = 0.;
 			Move(Aim.Do, std::max(Held, 0.), Busy, Shown.Hand[Lead].To, Shown.Hand[1-Lead].To, Lead ? 1. : -1.);
 			AddSway(Shown.Body, 1.);
+			if (Shown.Clip.Of && Shown.Clip.Of->First >= 0) { Shown.Body = Mix(Shown.Body, FBody{}, Ease(Shown.Clip.Share)); LookFirst(); }
 		}
 
 	private:
+		/** They look at the thing before they bend for it, and then the back brings the head down. (Whoever was filmed at it knew where it stood, and looked up and away.) */
+		void LookFirst()
+		{
+			const FTake& T = *Shown.Clip.Of; const double At = Shown.Clip.At;
+			if (!bLooksFirst) { return; }
+			const double Out = std::hypot(T.There.X, T.There.Y);
+			if (Under != Shown.Clip.Of || bGone) { return; }
+			const double Much = .62*Ease(At/.45)*(1.-Ease((At-T.Touch+.95)/.7));
+			Shown.Body.Nod += Much*std::atan2(150.-T.There.Z, Out); Shown.Body.Glance += (Shown.Clip.bLeft ? -1. : 1.)*Much*std::atan2(T.There.X, T.There.Y);
+		}
 		static double Wrapped(double At, const FTake* Of) { const double Lasts = Of ? Of->Length : 0.; return Lasts > .1 ? At-Lasts*std::floor(At/Lasts) : At; }
 		/** The body goes back to how they stand, and the clip runs on under it for as long as that takes. */
-		void FadeClip(double Dt)
+		void FadeClip(double Dt, bool bQuick = false)
 		{
 			auto& Clip = Shown.Clip;
+			if (Clip.Of && Clip.Of->First >= 0 && !bOnFoot && bUpright && !bTaking && !bQuick) { RunReach(Dt); return; }
 			if (Clip.Share <= 0.) { return; }
 			Clip.Share -= Dt/.5; Clip.At = Wrapped(Clip.At+Dt, Clip.Of);
 			if (Clip.Share <= 0.) { Clip = {}; }
+		}
+		/** Down to the place as the hand comes there, slowly on while it is at it, and up again whatever the plan does next: it ends as they stand. */
+		void RunReach(double Dt)
+		{
+			auto& Clip = Shown.Clip; const FTake& T = *Clip.Of;
+			if (Under == Clip.Of && Step >= T.First && Step <= T.Last && !bGone)
+			{
+				Clip.Share = std::min(1., Clip.Share+Dt/.3);
+				const double Left = (Travel-Into)/Tempo;
+				if (Clip.At < T.Touch) { Clip.At = std::min(T.Touch, Clip.At+Dt*std::clamp((T.Touch-Clip.At)/std::max(Left, Dt), .5, 1.5)); return; }
+				Clip.At = std::min(T.Lets, Clip.At+Dt*std::clamp((T.Lets-Clip.At)/std::max(Left+Stay/Tempo, Dt), 0., 1.));
+				return;
+			}
+			Under = nullptr;
+			Clip.At = std::min(T.Length, Clip.At+Dt);
+			if (Clip.At > T.Length-.45) { Clip.Share -= Dt/.45; }
+			else { Clip.Share = std::min(1., Clip.Share+Dt/.3); }
+			if (Clip.Share <= 0.) { Clip = {}; }
+		}
+		/** A step somebody was filmed at: the body goes by them if the place is about where theirs was. One at a time. */
+		void Reach(const FNow& Now)
+		{
+			const FTake* T = Under && Under->Act == Shown.Act && Step >= Under->First && Step <= Under->Last ? Under : ReachOf(Shown.Act, Step, Dice>>9);
+			const bool bFirst = bBegins; bBegins = false; bAsks = false;
+			if (!T) { return; }
+			const bool bLeft = Shown.Mirrored != Aim.DoLeft; const int Hand = bLeft ? 0 : 1;
+			auto& Clip = Shown.Clip;
+			if (Now.bWalking || !Now.bUpright || !(T->Has&(bLeft ? 4u : 1u)) || (Clip.Share > 0. && (Clip.Of != T || Under != T)))
+			{
+				bBegins = bFirst && Clip.Share > 0. && Clip.Of && Clip.Of->First < 0 && !Now.bWalking && Now.bUpright; bAsks = bBegins; return;
+			}
+			if (Under != T)
+			{
+				// (The plan's place, of the last step where there are several: before that the hand only hovers.)
+				const FHand& End = T->Last > Step ? (Aim.DoLeft ? ActOf(Shown.Act).Steps[T->Last].L : ActOf(Shown.Act).Steps[T->Last].R) : Goal[Hand];
+				if (Now.Board < 0.) { bAsks = bFirst && Into <= 0.; return; }
+				if (End.In == EFrame::Work || End.In == EFrame::Rest)
+				{
+					const FGrip& Grip = GripOf(Shown.Item[Hand] != EItem::None ? Shown.Item[Hand] : Shown.Placed[Hand]);
+					const double High = Now.Board+End.At.Z+(End.In == EFrame::Rest ? Places[Hand].Z : 0.)+(End.Point == EPoint::Item ? -Grip.Z.Dot(Grip.At) : 0.); // (it stands upright there)
+					if (std::abs(High-T->There.Z) > 12.) { return; }
+				}
+			}
+			if (Under != T) { Under = T; Clip = {T, 0., 0., bLeft}; }
+			Travel = std::max(Travel, Into+(T->Touch-Clip.At)*.95*Tempo);
+			if (Step < T->Last) { Stay *= .5; }
+			// (The other hand does as theirs did, unless it has something to do or to hold.)
+			FHand& Other = Goal[1-Hand];
+			if (!(Aim.Event&(Hand ? TakeL|PutL|GetL|StowL : TakeR|PutR|GetR|StowR)) && Shown.Item[1-Hand] == EItem::None) { Other = FHand{}; }
 		}
 		void Clear() { const FShown::FClip Clip = Shown.Clip; const bool bUp = bUpright, bGoes = bOnFoot; *this = {}; Shown.Clip = Clip; bUpright = bUp; bOnFoot = bGoes; }
 		/** A hand the clip has, closed round whatever is in it. */
@@ -575,7 +645,9 @@ namespace SpaceDaily
 			if (Clip.Of != Take || Clip.bLeft != Shown.Mirrored)
 			{
 				// (The one before has to go first: one clip at a time.)
-				if (Clip.Share > 0.) { FadeClip(Dt*1.6); if (Take->bOnce && Take->NumBeats <= 0) { Start += Dt; } } // (two who began together stay together)
+				// (Out of a reach they come up as they went down: folded to the ground, the back was straight again in a third of a second.)
+				if (Clip.Share > 0. && Clip.Of && Clip.Of->First >= 0 && !Now.bWalking && Now.bUpright) { Under = nullptr; RunReach(Dt); }
+				else if (Clip.Share > 0.) { FadeClip(Dt*1.6); if (Take->bOnce && Take->NumBeats <= 0) { Start += Dt; } } // (two who began together stay together)
 				if (Clip.Share <= 0.) { Clip = {Take, 0., Start, Shown.Mirrored}; Into = 0.; }
 				else { Into = std::min(Into, Travel); }
 			}
@@ -718,6 +790,7 @@ namespace SpaceDaily
 			const FAct& Plan = ActOf(Shown.Act);
 			From = Settling();
 			for (int I = 0; I < 2; ++I) { FReach& Hand = Shown.Hand[I]; if (Hand.T >= .999) { Hand.From = Hand.To; if (Hand.From.Held == EItem::None) { Hand.From.Held = Through(I); } } }
+			if (bEnding || Below) { Under = nullptr; }
 			if (bEnding)
 			{
 				// Whatever is in their hands goes back where it came from first.
@@ -793,6 +866,7 @@ namespace SpaceDaily
 			}
 			Before = Step; Step = Pick;
 			Go(Plan.Steps[Step], 1.);
+			Reach(Now);
 		}
 
 		/** Nobody takes up what they hold already, or puts down what they do not. */
@@ -1149,6 +1223,8 @@ namespace SpaceDaily
 		double Into = 0., Travel = .5, Stay = 1., Tempo = 1., Size = 1., Drift = 0.;
 		std::uint32_t Dice = 1;
 		const FTake* Take = nullptr; // whoever did this act before a camera
+		const FTake* Under = nullptr; // the recorded body under the step they are at
+		bool bBegins = true, bAsks = false; // the first step of an act is still to be chosen a clip for
 		bool bTaking = false, bDone = false; // the body goes by that clip now; it went to its end
 		double Way[2] = {0., 0.}, Rate = 1., Start = 0., StopFor = 0.;
 	};
