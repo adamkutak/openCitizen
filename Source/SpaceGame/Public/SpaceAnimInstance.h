@@ -21,6 +21,7 @@
 #include "SpaceCoverBody.h"
 #include "SpaceFightBody.h"
 #include "SpaceBodyTalk.h"
+#include "SpaceBodyTalkMoves.h"
 #include "SpaceBodyStep.h"
 #include "SpaceBodyLittle.h"
 #include "SpaceAnimInstance.generated.h"
@@ -990,6 +991,10 @@ private:
 	float HitReactElapsedSec = 0.f;
 	float UpperBodyGestureBlend = 0.f;
 	SpaceBody::FTalkHands PassingHands; // a word in passing (-PriorPassingTalk)
+	SpaceBody::FTalkMoves TalkMoves; // captured gestures of whoever speaks (SpaceBodyTalkPlay.h)
+	SpaceBody::FNodding TalkNods; // and the nods of whoever listens
+	float TalkYawWas = 0.f;
+	uint8 TalkRole = 0; // 1: speaks, 2: listens
 	float UpperBodyWeaponIKSuppressAlpha = 0.f;
 
 	float NextIdleBreakCooldownSec = 8.f;

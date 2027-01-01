@@ -92,6 +92,7 @@ private:
 		FVector Spot = FVector::ZeroVector; // against whatever the place is built on
 		double Leave = 0.;                  // how long after the end they go
 		double Stuck = 0., Behind = 0., Feels = 0., Halted = 0.; // feels: until they next look whether there is room beside the one they walk with; halted: how long that one has stood
+		double Wants = 0.; bool bComes = false; // how long they have been turned well away from where the other looks, and that they are turning there (-PriorRoundTogether: off)
 		bool bThere = false, bGone = false, bWaved = false, bFelt = false; // felt: the ground they stand on has been looked at
 	};
 	struct FGroup
@@ -107,6 +108,8 @@ private:
 		uint8 Told = 0;         // which of the captured talks they have had
 		double Duet = 0.;       // seconds left of the one they are in
 		double Walked = 0.;     // they were walking together, for so much longer
+		FVector Went = FVector::ZeroVector; // the way whoever leads walked last (-PriorRoundTogether: off)
+		double Turned = 0.;     // they have only just turned round: so long yet nobody drops behind
 		double Drawn = 0.;      // until they may next see to how they stand
 		TOptional<FVector> Next; // at a stall: the place before the goods, once whoever stands there has gone
 		bool bNextReach = false;

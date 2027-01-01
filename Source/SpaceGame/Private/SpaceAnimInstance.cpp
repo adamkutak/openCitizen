@@ -15,6 +15,7 @@
 #include "SpaceDailySolve.h"
 #include "SpaceGait.h"
 #include "SpaceBodyTape.h"
+#include "SpaceBodyTalkPlay.h"
 #include "SpaceDailyCapture.h"
 #include "SpaceWalks.h"
 #include "SpaceBodyWaits.h"
@@ -807,6 +808,7 @@ namespace
 		bool bEnableFootLock = false;
 		FTransform MeshInSupport = FTransform::Identity;
 		double ContactDeltaSeconds = 0.;
+		float NodPitch = 0.f, NodRoll = 0.f; // radians (SpaceBodyTalkMoves.h)
 		bool bPlayerStride = false;
 		bool bResidentStride = false; // the same measured walk, but somebody else's
 		const UAnimSequence* OwnArms = nullptr; // through a captured turn or stop the hands stay in the pockets, or folded, or behind the back
@@ -6505,6 +6507,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				{
 					AttendToSpeaker(Output.Pose, TargetYaw, TargetPitch, DialogueAttention, SpeechCue, RestingPosture);
 				}
+				if (SmartParams.NodPitch != 0.f)
+				{
+					static const TCHAR* const NodNames[2] = {TEXT("neck_01"), TEXT("head")};
+					static const float NodShares[2] = {.34f, .66f};
+					ApplyDistributedLookAt(Output.Pose, 0.f, SmartParams.NodPitch, NodNames, NodShares, 2, SmartParams.NodRoll);
+				}
 				if (SmartParams.GreetingSecondsLeft > 0.f)
 				{
 					ApplyRampGreeting(Output.Pose, SmartParams.GreetingSecondsLeft);
@@ -10203,13 +10211,34 @@ void USpaceAnimInstance::NativeUpdateAnimation(const float DeltaSeconds)
 		// Two who have a word in passing (SpaceBodyTalk.h). -PriorPassingTalk: they wave each other in, on and on, from wherever the clip happens to be.
 		static const bool bPriorPassing = FParse::Param(FCommandLine::Get(), TEXT("PriorPassingTalk"));
 		const bool bPassing = !bPriorPassing && !bIsPlayerControlled && !bIsSeatedSlot && !DeliveryCue.bConversation && !Bridge.bSpeakingToPlayer && !Bridge.bInStreetTalk && StandingConvoAgreeClip && StandingConvoDisagreeClip;
-		PassingHands.Step(bPassing && bWantConvoGestureLayer, Bridge.Gesture == ESpaceConversationGesture::CrossArmsDefensive || Bridge.Gesture == ESpaceConversationGesture::PointArgumentAngry,
+		// Whoever tells somebody something, with nothing else for their hands: captured phrases (SpaceBodyTalkMoves.h). What they say to the player keeps its own accents.
+		TalkRole = bIsPlayerControlled ? 0 : SpaceTalkMoves::Step(TalkMoves, GetOwningActor(), !bUpperResolved && !bInAir && !bIsSeatedSlot && !bShipErgonomicPoseActive && Bridge.bMetaHumanPipelineActive && !Bridge.bSpeakingToPlayer
+			&& EffectiveStance == ESpaceStance::Unarmed && !CachedCombatEval.bIsCrateCarry && MoveBlend < .15f && DailyQuiet > .4f, FMath::Clamp(DeltaSeconds, 0.f, .25f));
+		const bool bTalkMoves = SpaceTalkMoves::On() && TalkRole > 0 && !Bridge.bSpeakingToPlayer;
+		if (!bIsPlayerControlled && (TalkRole > 0 || SpaceTalkMoves::On()))
+		{
+			// (Whoever listens nods to the end of a phrase: with their head on the speaker, and nothing at their mouth or in their hands to look at.)
+			const float Looks = Bridge.bHasLookAtTarget ? DampedLookYawRad : HeadYawRad, Turns = FMath::Abs(Looks-TalkYawWas)/FMath::Max(DeltaSeconds, .001f);
+			TalkYawWas = Looks;
+			using SpaceDaily::EAct;
+			const EAct Does = Daily.IsValid() && Daily->Shown.On() ? Daily->Shown.Act : EAct::None;
+			const bool bCould = !bInAir && !bShipErgonomicPoseActive && Bridge.bMetaHumanPipelineActive && MoveBlend < .15f && FMath::Abs(Looks) < .5f && Turns < .6f && FMath::Abs(TurnAheadRad) < .15f
+				&& (Does == EAct::None || Does == EAct::TalkCrossed || Does == EAct::TalkPocket || Does == EAct::TalkHip);
+			SpaceTalkMoves::Nod(TalkNods, GetOwningActor(), TalkRole == 2 && bCould, bCould, FMath::Clamp(DeltaSeconds, 0.f, .25f));
+			auto& Shows = GetProxyOnGameThread<FSpaceAnimProxy>().SmartParams;
+			Shows.NodPitch = FMath::DegreesToRadians(TalkNods.Pitch); Shows.NodRoll = FMath::DegreesToRadians(TalkNods.Roll);
+		}
+		PassingHands.Step(bPassing && bWantConvoGestureLayer && !bTalkMoves, Bridge.Gesture == ESpaceConversationGesture::CrossArmsDefensive || Bridge.Gesture == ESpaceConversationGesture::PointArgumentAngry,
 			StandingConvoAgreeClip ? StandingConvoAgreeClip->GetPlayLength() : 3.f, StandingConvoDisagreeClip ? StandingConvoDisagreeClip->GetPlayLength() : 3.f, GetOwningActor() ? GetOwningActor()->GetUniqueID() : 1u, FMath::Clamp(DeltaSeconds, 0.f, .1f));
-		if (!bPriorPassing && !bUpperResolved && !bIsSeatedSlot && PassingHands.Weight > .001f && PassingHands.Which > 0 && StandingConvoAgreeClip && StandingConvoDisagreeClip)
+		if (!bUpperResolved && TalkMoves.Weight > .001f && SpaceTalkMoves::Clip(TalkMoves))
+		{
+			UpperBodySample = {SpaceTalkMoves::Clip(TalkMoves), TalkMoves.Time, TalkMoves.Weight, true};
+		}
+		else if (!bPriorPassing && !bUpperResolved && !bIsSeatedSlot && PassingHands.Weight > .001f && PassingHands.Which > 0 && StandingConvoAgreeClip && StandingConvoDisagreeClip)
 		{
 			UpperBodySample = {PassingHands.Which == 2 ? StandingConvoDisagreeClip : StandingConvoAgreeClip, PassingHands.Time, PassingHands.Weight, true};
 		}
-		else if (bPassing) {}
+		else if (bPassing || bTalkMoves) {}
 		else if (DeliveryCue.bConversation && bCanGesture)
 		{
 			// Sample the actual accent of the take on a stressed vowel.
