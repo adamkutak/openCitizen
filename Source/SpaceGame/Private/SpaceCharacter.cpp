@@ -39,8 +39,10 @@
 #include "PlanetActor.h"
 #include "PlanetUnreal.h"
 #include "SpaceAnimInstance.h"
+#include "SpacePlaceOffers.h"
 #include "SpacePlayerStride.h"
 #include "SpacePlayerCrouch.h"
+#include "SpaceQuarterPatrons.h"
 #include "SpaceDiegeticScreen.h"
 #include "SpaceInteract.h"
 #include "SpaceMetaHuman.h"
@@ -105,7 +107,6 @@ namespace
 	constexpr float StandingCapsuleHalfHeightCm = USpaceAnimInstance::HighCoverCapsuleHalfHeightCm;
 	constexpr float LowCoverCapsuleHalfHeightCm = USpaceAnimInstance::LowCoverCapsuleHalfHeightCm;
 	constexpr double PlayerSmartExitMoveThreshold = 0.35;
-	constexpr uint32 CivilianSmartInteractMask = ESpaceSmartSlotKind::All & ~ESpaceSmartSlotKind::CoverAny;
 
 	FName SmartSlotKindNameFromMask(const uint32 Mask)
 	{
@@ -132,27 +133,6 @@ namespace
 		return NAME_None;
 	}
 
-	FString FormatPlayerSmartObjectPrompt(const FSpaceSmartObjectClaim& SlotInfo)
-	{
-		const uint32 Mask = SlotInfo.SlotKindMask;
-		if ((Mask & ESpaceSmartSlotKind::SitDinerBooth) != 0u)        { return TEXT("Sit at Diner Booth"); }
-		if ((Mask & ESpaceSmartSlotKind::SitBarStoolHigh) != 0u)      { return TEXT("Sit at Bar Stool"); }
-		if ((Mask & ESpaceSmartSlotKind::SitPlazaBench) != 0u)        { return TEXT("Sit on Bench"); }
-		if ((Mask & ESpaceSmartSlotKind::SitFloorCushion) != 0u)      { return TEXT("Sit on Floor Cushion"); }
-		if ((Mask & ESpaceSmartSlotKind::SitLoungeLow) != 0u)         { return TEXT("Sit in Lounge"); }
-		if ((Mask & ESpaceSmartSlotKind::SitOfficeChair) != 0u)       { return TEXT("Sit in Chair"); }
-		if ((Mask & ESpaceSmartSlotKind::SitTransitBench) != 0u)      { return TEXT("Sit on Transit Bench"); }
-		if ((Mask & ESpaceSmartSlotKind::LieBunkSleep) != 0u)         { return TEXT("Rest in Bunk"); }
-		if ((Mask & ESpaceSmartSlotKind::StandWorkbenchRepair) != 0u) { return TEXT("Use Workbench"); }
-		if ((Mask & ESpaceSmartSlotKind::StandConsoleOperate) != 0u)  { return TEXT("Operate Console"); }
-		if ((Mask & ESpaceSmartSlotKind::StandKioskBrowse) != 0u)     { return TEXT("Browse Kiosk"); }
-		if ((Mask & ESpaceSmartSlotKind::StandVendorCounter) != 0u)   { return TEXT("Step Up to Counter"); }
-		if ((Mask & ESpaceSmartSlotKind::StandButtonPress) != 0u)     { return TEXT("Press Intercom"); }
-		if ((Mask & ESpaceSmartSlotKind::StandCratePickupDrop) != 0u) { return TEXT("Handle Cargo Crate"); }
-		if ((Mask & ESpaceSmartSlotKind::SitPilotHelm) != 0u)         { return TEXT("Sit at Helm"); }
-		if ((Mask & ESpaceSmartSlotKind::SitEngineeringChair) != 0u)  { return TEXT("Sit at Engineering"); }
-		return TEXT("Interact");
-	}
 }
 
 ASpaceCharacter::ASpaceCharacter()
@@ -2600,7 +2580,7 @@ bool ASpaceCharacter::PreviewNearbyPlayerSmartObject(ASpaceSite*& OutSite, FStri
 		ASpaceSite* Site = *It;
 		if (!IsValid(Site) || Site->IsHidden() || Site->RegisteredSmartObjectSlotCount() == 0) { continue; }
 		const FSpaceSmartObjectRegistry& Slots = Site->SmartObjects();
-		Slots.VisitOpenSlots(Here, PlayerSmartPreviewRadiusM, CivilianSmartInteractMask, true,
+		Slots.VisitOpenSlots(Here, PlayerSmartPreviewRadiusM, SpacePlaceOffers::Mask(), true,
 			[&](const int32 Id, const double DistSq)
 		{
 			FSpaceSmartObjectClaim Option;
@@ -2621,7 +2601,7 @@ bool ASpaceCharacter::PreviewNearbyPlayerSmartObject(ASpaceSite*& OutSite, FStri
 			BestCost = Cost;
 			OutId = Id;
 			OutSite = Site;
-			OutPrompt = FormatPlayerSmartObjectPrompt(Option);
+			OutPrompt = SpacePlaceOffers::Words(Option.SlotKindMask, Site->Patrons() ? Site->Patrons()->KindAt(Id) : nullptr);
 		});
 	}
 	return OutSite != nullptr;
