@@ -114,6 +114,7 @@ struct FBodyLast
 
 	SpaceBody::FWeight Weight;
 	SpaceBody::FFeet Feet;
+	double OffStairs = 9.; // for so long no flight has been under them
 	SpaceBody::FCarryOn Carry;
 	SpaceBody::FRest Rest; SpaceBody::FLegs Legs; SpaceBody::FDescend Stairs; SpaceBody::FLevel Level; SpaceBody::FKept Kept; SpaceBody::FHinge Hinge; SpaceBody::FPace Pace; SpaceBody::FKneeHand Knee; SpaceBody::FNeck Neck; SpaceBody::FRound Round; SpaceBody::FBearing Bearing; SpaceBody::FSwivel Swivel; SpaceBody::FHeft Heft; SpaceBody::FReach Reach; SpaceBody::FManner Manner; SpaceBody::FFootprints Stance; SpaceBody::FSeat Seat; bool bLooked = false;
 	FVector Home = FVector::ZeroVector;
@@ -335,10 +336,13 @@ struct FBodyLast
 		if (!bPriorManner) { Manner.For(Self ? Self : Who); Manner.Solve(After, In); }
 		// (And stands on feet of their own: SpaceBodyStance.h.)
 		static const bool bPriorStance = FParse::Param(FCommandLine::Get(), TEXT("PriorBodyStance"));
+		// (On a flight each foot has its tread: set a little further ahead there, the toes went into the next riser. The treads are lost now and then for a frame.)
+		static const bool bPriorOneTread = FParse::Param(FCommandLine::Get(), TEXT("PriorOneTread"));
+		OffStairs = !bPriorOneTread && Params.Ground && Params.Ground->Surface.Valid && Params.Ground->Surface.Stairs() ? 0. : FMath::Min(OffStairs+In.Dt, 9.);
 		// (Whoever waits stands on one leg, the hips and the trunk off the line of the feet, over a captured wait too. A captured fidget still has its own feet.)
 		static const bool bPriorAtEase = FParse::Param(FCommandLine::Get(), TEXT("PriorAtEase"));
 		const bool bEase = !bPriorAtEase && Params.bNotPlayer && In.Armed < .5f && (Now.Fidget <= .02f || Now.Fidget <= Params.Waits+.001f);
-		if (!bPriorStance && !bPriorRest) { Stance.Own = Own(Self ? Self : Who); Stance.Load = Rest.Load; Stance.bHeld = Now.Fidget > .02f && !bEase; Stance.bAtEase = bEase && Daily.Shown.Act != SpaceDaily::EAct::RestBag && Daily.Shown.Act != SpaceDaily::EAct::RestToolbox; Stance.Solve(After, In); }
+		if (!bPriorStance && !bPriorRest) { Stance.Own = Own(Self ? Self : Who); Stance.Load = Rest.Load; Stance.bHeld = (Now.Fidget > .02f && !bEase) || OffStairs < .3; Stance.bAtEase = bEase && Daily.Shown.Act != SpaceDaily::EAct::RestBag && Daily.Shown.Act != SpaceDaily::EAct::RestToolbox; Stance.Solve(After, In); }
 		// (Nor sits like the next one: SpaceBodySeat.h.)
 		static const bool bPriorSeatLegs = FParse::Param(FCommandLine::Get(), TEXT("PriorSeatLegs"));
 		if (!bPriorSeatLegs) { Seat.Own = Own(Self ? Self : Who); Seat.Solve(After, In); }

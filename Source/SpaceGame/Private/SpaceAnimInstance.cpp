@@ -64,6 +64,7 @@
 #include "SpacePlayerStride.h"
 #include "SpacePlayerCrouch.h"
 #include "SpaceGroundProfile.h"
+#include "SpaceOneTread.h"
 #include "SpaceResidentStride.h"
 #include "SpaceWyvernHelm.h"
 #include "SpaceWyvernTransfer.h"
@@ -2149,6 +2150,7 @@ namespace
 		double ReachSink = 0.;
 		bool bActive = false;
 
+		SpaceGround::FOneTread One; // (at rest on a flight: SpaceOneTread.h)
 		SpaceGait::FTransfer Transfer;
 		SpaceGait::FClearance Clearance[2];
 		SpaceGait::FToeRelease Release[2];
@@ -2674,7 +2676,7 @@ namespace
 					BallAt.Z-2.44-Ground->Source.SourceHeight(RawY+FromAnkle.Y,true));
 				const auto Place = SpaceGround::FPlacement::Resolve(Ground->Surface,{At.X,At.Y,At.Z},
 					{BallAt.X,BallAt.Y,BallAt.Z},Gap,Clearance,bBrake ? &Anchors.Catch[I] : nullptr,
-					bStable || (!bBalance && Anchor.Contact.bPlanted) ? &Anchor.Tread : nullptr,bStable,ContactDt,FMath::Abs(Ground->Source.Steps));
+					!Anchors.One.bOn && (bStable || (!bBalance && Anchor.Contact.bPlanted)) ? &Anchor.Tread : nullptr,bStable,ContactDt,FMath::Abs(Ground->Source.Steps));
 				Load[I] = Place.Load;
 				const FVector Axis = (Offset ^ FVector::UpVector).GetSafeNormal(UE_SMALL_NUMBER,FVector::ForwardVector);
 				SurfaceTilt[I] = FQuat(Axis,Place.Pitch);
@@ -2699,6 +2701,24 @@ namespace
 			}
 			else { Hold.Z += SpaceGait::SoleCorrection(At.Z, BallAt.Z, Clearance); }
 		};
+		// (Whoever comes to rest on a flight, one tread for both boots. -PriorOneTread)
+		static const bool bOneTread = !FParse::Param(FCommandLine::Get(),TEXT("PriorOneTread"));
+		if (bOneTread && Params.bResidentStride)
+		{
+			const auto Boot = [&Pose](FName Toe, const FTransform& Foot)
+			{
+				const auto Ball = FindCompactBone(Pose,Toe);
+				const double Y = Foot.GetLocation().Y;
+				return SpaceGround::FOneTread::FBoot{Foot.GetLocation().X,Y,Ball.IsValid() ? GetBoneCompTransform(Pose,Ball).GetLocation().Y : Y+15.};
+			};
+			Anchors.One.Go(Params.Ground ? Params.Ground->Surface : SpaceGround::FProfile{},Boot(ToeL,OrigFootXfL),Boot(ToeR,OrigFootXfR),Params.GroundSpeedCm,SafeDt);
+			if (!bBalance)
+			{
+				// The boots are to be there at once, and get there a step at a time (FPlant). The hips go over meanwhile.
+				const double To = Anchors.One.bOn ? Anchors.One.Goal : Anchors.One.Share;
+				HoldL.Y += To+Anchors.One.Give[0]; HoldR.Y += To+Anchors.One.Give[1];
+			}
+		}
 		KeepSoleClear(0, ToeL, OrigFootXfL, HoldL);
 		KeepSoleClear(1, ToeR, OrigFootXfR, HoldR);
 		const bool bLoaded = Params.Standing.Loaded();
@@ -2745,7 +2765,10 @@ namespace
 			// Move the centre of mass along the mean tread line. Filtering
 			// the offset relative to a jumping capsule would reintroduce the
 			// same jump. Smooth only the extra flex required by leg reach.
-			const double Level = FMath::Clamp(Ground->Surface.Center + FMath::Max(0.,Ground->Source.Blend)*2.7,-22.,9.);
+			// (At rest on one tread, over that one.)
+			const double Line = Anchors.One.Level<=0. || !Ground->Surface.Stairs() ? Ground->Surface.Center
+				: FMath::Lerp(Ground->Surface.Center,Ground->Surface.Height(0.,0.),Anchors.One.Level);
+			const double Level = FMath::Clamp(Line + FMath::Max(0.,Ground->Source.Blend)*2.7,-22.,9.);
 			const bool bStable = Ground->bStable && Ground->Surface.Stairs();
 			struct FLegReach { double Span, Length, Vertical; };
 			FLegReach Limits[2] = {};
@@ -2815,10 +2838,10 @@ namespace
 		const FVector KneePoleL = ComputeLegKneePole(ThighIdxL, CalfIdxL, FootIdxL, FVector(0.10, 0.98, 0.14).GetSafeNormal());
 		const FVector KneePoleR = ComputeLegKneePole(ThighIdxR, CalfIdxR, FootIdxR, FVector(-0.10, 0.98, 0.14).GetSafeNormal());
 
-		if (bBalance || bLoaded || FMath::Abs(InOutSmoothedPelvisDropCm) > 0.05f)
+		if (bBalance || bLoaded || !Anchors.One.Rests() || FMath::Abs(InOutSmoothedPelvisDropCm) > 0.05f)
 		{
 			FTransform Hips = GetBoneCompTransform(Pose, PelvisIdx);
-			Hips.AddToTranslation(FVector(bBalance ? Anchors.Side : 0., 0.,
+			Hips.AddToTranslation(FVector(bBalance ? Anchors.Side : 0., Anchors.One.Share,
 				static_cast<double>(InOutSmoothedPelvisDropCm) - (bBalance ? Anchors.Drop : 0.)));
 			if (bLoaded)
 			{
@@ -6745,6 +6768,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					static const bool bFeetCost = FParse::Param(FCommandLine::Get(), TEXT("FeetCost"));
 					const uint64 FeetFrom = bFeetCost ? FPlatformTime::Cycles64() : 0;
 					ApplyUniversalFootLockIK(Output.Pose, EffectiveSmartParams, SmoothedFootPelvisDropCm, StrideAnchors, LastDeltaSeconds);
+					BodyLast.Carry.Plant.bEdges = StrideAnchors.One.bOn;
 					if (bFeetCost)
 					{
 						static std::atomic<uint64> Spent{0}; static std::atomic<int32> Times{0};
