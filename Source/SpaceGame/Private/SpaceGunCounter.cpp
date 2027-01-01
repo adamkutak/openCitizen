@@ -22,17 +22,25 @@ namespace
 	};
 
 	constexpr int32 Digits = 2, Strokes = 7, Pips = 6;
-	// Where the display is on the gun (Tools/blender/make_weapons.py, "screen(base"), in centimetres.
-	const FVector Middle(-1.3, 0., 14.9);
+	/** Where the display is on the gun and which way it looks (Tools/blender/make_weapons.py, "screen(base" and "screen(upper"), in centimetres. */
+	struct FPlace { FVector Middle, Out; };
+	const FPlace OnRifle{FVector(-1.3, 0., 14.9), FVector(-1., 0., 1.)}, OnPistol{FVector(-5.55, 0., 9.75), FVector(-25., 0., 3.)};
 
-	FTransform Bar(const double X0, const double Y0, const double X1, const double Y1, const double Deep, const bool bLean)
+	FTransform Bar(const FPlace& On, const double X0, const double Y0, const double X1, const double Y1, const double Deep, const bool bLean)
 	{
-		const FVector Out = FVector(-1., 0., 1.).GetSafeNormal(), Right(0., 1., 0.), Up = FVector(1., 0., 1.).GetSafeNormal();
+		const FVector Out = On.Out.GetSafeNormal(), Right(0., 1., 0.), Up = FVector(Out.Z, 0., -Out.X);
 		const double Y = (Y0+Y1)*.5, X = (X0+X1)*.5+(bLean ? .12*Y : 0.);
-		return FTransform(FRotationMatrix::MakeFromXY(Out, Right).ToQuat(), Middle+Right*X+Up*Y+Out*Deep, FVector(.01, X1-X0, Y1-Y0)*.01);
+		return FTransform(FRotationMatrix::MakeFromXY(Out, Right).ToQuat(), On.Middle+Right*X+Up*Y+Out*Deep, FVector(.01, X1-X0, Y1-Y0)*.01);
 	}
 
-	void Build(FDisplay& It, UStaticMeshComponent* Gun)
+	/** The figures cut into the model showed through in front of the live ones: 28 read as 38. Now they are as black as the plate, and plate and figures lie clear in front of them. */
+	bool Clear()
+	{
+		static const bool bPrior = FParse::Param(FCommandLine::Get(), TEXT("PriorCounterFront"));
+		return !bPrior;
+	}
+
+	void Build(FDisplay& It, UStaticMeshComponent* Gun, const FPlace& On)
 	{
 		It.Bars.Reset();
 		It.Shown = -1;
@@ -69,7 +77,15 @@ namespace
 			Piece->RegisterComponent();
 			It.Bars.Add(Piece);
 		};
-		Add(Bar(-1.02, -.62, 1.02, .62, -.052, false), Dark);
+		// From the gun's skin outwards. The figures in the model end at -.065, but the engine keeps the points of the gun on a grid of up to an eighth of a
+		// centimetre: drawn, they came out as far as +.04 and ate holes in the live ones.
+		const double Plate = Clear() ? .085 : -.052, Figures = Clear() ? .115 : -.042;
+		if (Clear())
+		{
+			const TArray<FName> Slots = Gun->GetMaterialSlotNames();
+			for (int32 I = 0; I < Slots.Num(); ++I) { if (Slots[I].ToString().Contains(TEXT("gun_screen"))) { Gun->SetMaterial(I, Dark); } }
+		}
+		Add(Bar(On, -1.02, -.62, 1.02, .62, Plate, false), Dark);
 		constexpr double High = .74, Wide = High*.52, Thick = High*.13, Gap = High*.24, Rise = High*.14, End = Thick*.35;
 		constexpr double Whole = Digits*Wide+(Digits-1)*Gap;
 		for (int32 I = 0; I < Digits; ++I)
@@ -78,22 +94,23 @@ namespace
 			// a b c d e f g
 			const double At[Strokes][4] = {{X+End, T-Thick, X+Wide-End, T}, {X+Wide-Thick, End, X+Wide, T-End}, {X+Wide-Thick, -T+End, X+Wide, -End}, {X+End, -T, X+Wide-End, -T+Thick},
 				{X, -T+End, X+Thick, -End}, {X, End, X+Thick, T-End}, {X+End, -Thick*.5, X+Wide-End, Thick*.5}};
-			for (const auto& S : At) { Add(Bar(S[0], S[1]+Rise, S[2], S[3]+Rise, -.042, true), Lit); }
+			for (const auto& S : At) { Add(Bar(On, S[0], S[1]+Rise, S[2], S[3]+Rise, Figures, true), Lit); }
 		}
 		for (int32 I = 0; I < Pips; ++I)
 		{
 			const double Each = Whole/Pips, X = -Whole*.5+I*Each;
-			Add(Bar(X+Each*.12, -High*.5-Thick*2.6+Rise, X+Each*.88, -High*.5-Thick*1.2+Rise, -.042, true), Lit);
+			Add(Bar(On, X+Each*.12, -High*.5-Thick*2.6+Rise, X+Each*.88, -High*.5-Thick*1.2+Rise, Figures, true), Lit);
 		}
 	}
 }
 
-void SpaceGunCounter::Show(UStaticMeshComponent* Rifle, const int32 Rounds, const int32 Full)
+void SpaceGunCounter::Show(UStaticMeshComponent* Rifle, const int32 Rounds, const int32 Full, const bool bPistol)
 {
 	static const bool bPrior = FParse::Param(FCommandLine::Get(), TEXT("PriorGunCounter"));
-	static FDisplay It;
-	if (bPrior || !Rifle || !Rifle->GetStaticMesh()) { return; }
-	if (It.Gun.Get() != Rifle || (It.Bars.Num() && !It.Bars[0].IsValid())) { Build(It, Rifle); }
+	static FDisplay Both[2];
+	FDisplay& It = Both[bPistol ? 1 : 0];
+	if (bPrior || (bPistol && !Clear()) || !Rifle || !Rifle->GetStaticMesh()) { return; }
+	if (It.Gun.Get() != Rifle || (It.Bars.Num() && !It.Bars[0].IsValid())) { Build(It, Rifle, bPistol ? OnPistol : OnRifle); }
 	if (It.Bars.Num() < 1+Digits*Strokes+Pips) { return; }
 	const int32 Count = FMath::Clamp(Rounds, 0, 99);
 	// (Put away or holstered, the parts go with the gun.)
