@@ -168,6 +168,7 @@ struct FSpaceDailyLife
 	double LevelTill = -1., LevelOff = 0., InViewAt = -100.;
 	double Apart_ = 1.;    // of their pace, for whoever walks before them on the same way
 	double LetFor = 0.; // how long they have let others past before setting off
+	double JustSits = 0.; // 0..1, how far the hands of an act that is only sitting have been left to the recording
 	double Heed = 0., Heeding = 0.;
 	bool Nods() const { return Nodding > 0.; }
 	double Still = 0.; // so long nothing new is begun: something is to happen between them and somebody else

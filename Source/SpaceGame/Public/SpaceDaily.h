@@ -266,6 +266,7 @@ namespace SpaceDaily
 		bool bTells = false;     // only while they have the word
 		bool bStick = false;     // both hands have one long thing, its head on the ground (the upper one is the right hand's, or the left's of the left-handed)
 		bool bOnce = false;      // to its end and no further
+		bool bWon = false;       // a film has shown it better than its plan: on by itself (off with -PriorRecorded)
 		const FTouch* Touches = nullptr; int NumTouches = 0;
 		const FBeat* Beats = nullptr; int NumBeats = 0;
 		const double* Leaves = nullptr; int NumLeaves = 0; // when they may break off; none: whenever no hand is at anything

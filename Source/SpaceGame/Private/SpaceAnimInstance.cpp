@@ -18,6 +18,7 @@
 #include "SpaceDailyCapture.h"
 #include "SpaceWalks.h"
 #include "SpaceBodyWaits.h"
+#include "SpaceBodyLivingPlay.h"
 #include "SpaceBodyHands.h"
 #include "SpaceBodyHold.h"
 #include "SpaceFightHold.h"
@@ -48,6 +49,7 @@
 #include "SpaceBodySlack.h"
 #include "SpaceBodyUpright.h"
 #include "SpaceBodyPalm.h"
+#include "SpaceBodyPocket.h"
 #include "SpaceBodyKnee.h"
 #include "SpaceBodyNeck.h"
 #include "SpaceBodyChin.h"
@@ -9744,6 +9746,7 @@ void USpaceAnimInstance::NativeUpdateAnimation(const float DeltaSeconds)
 		// next. Cut from one to the other, the whole trunk went over in a single frame when somebody began to speak.
 		static const bool bPriorSeatSwap = FParse::Param(FCommandLine::Get(), TEXT("PriorSeatSwap"));
 		if (!bPriorSeatSwap && Daily.IsValid() && Daily->Shown.On()) { SeatedClip = BenchSitIdleClip; }
+		if (SeatedClip == BenchSitIdleClip && bSocialSeatedSlot && !bIsPlayerControlled && !bShipErgonomicPoseActive) { if (const UAnimSequence* Alive = SpaceLiving::SeatOn()) { SeatedClip = Alive; } }
 		if (bPriorSeatSwap || !SeatedNow) { SeatedNow = SeatedClip; SeatedSwap = 1.f; }
 		else if (SeatedNow != SeatedClip)
 		{

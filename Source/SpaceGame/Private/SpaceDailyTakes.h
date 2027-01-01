@@ -19,6 +19,7 @@ namespace SpaceDaily
 		const auto Tells = [&](const char* Clip, const char* Left, const double* Enters, int Count) { FTake T{EAct::TalkHands, Clip, nullptr, Left}; T.bTells = true; return In(T, Enters, Count); };
 		const auto Stick = [&](EAct Act, const char* Clip, const double* Enters, int Count) { FTake T{Act, Clip}; T.bStick = true; return In(T, Enters, Count); };
 		const auto Once = [](EAct Act, const char* Clip, const char* Left) { FTake T{Act, Clip, nullptr, Left}; T.bOnce = true; return T; };
+		const auto Won = [](FTake T) { T.bWon = true; return T; };
 		static FTake Table[] = {
 			// (From the CMU motion capture database, mocap.cs.cmu.edu: SourceAssets/captured/cmu, Tools/unreal/import_acts.py.)
 			Drinks(EAct::SipCup), Drinks(EAct::TalkCup),
@@ -26,6 +27,8 @@ namespace SpaceDaily
 			// (Those with the right hand above the left all along and its thumb up, as our people hold a broom. In MH_Sweep_2 the hands change over, in MH_Mop the upper thumb points down: our mop would stand on its handle.)
 			Stick(EAct::Sweep, "Acts/MH_Sweep_1", Sweep1, 1), Stick(EAct::Sweep, "Acts/MH_Sweep_3_L", Sweep3, 2),
 			Once(EAct::Yawn, "Acts/MH_Yawn", "Acts/MH_Yawn_L"),
+			// (Cold: they hunch, rub their arms, and blow into their hands.)
+			Won(Once(EAct::WarmHands, "Acts/MH_Freezing", "Acts/MH_Freezing_L")), Won({EAct::RainHug, "Acts/MH_Cold", nullptr, "Acts/MH_Cold_L"}),
 			// (Nothing from 100STYLE for folded arms, pockets and hands behind the back: there the hands hang in the air before the belly or beside the thighs. Ours get there.)
 		};
 		Count = static_cast<int>(sizeof(Table)/sizeof(Table[0]));
