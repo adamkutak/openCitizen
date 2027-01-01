@@ -47,7 +47,7 @@ void scatterLowPlants(const TerrainModel& terrain, const NodeId& node, LowPlant 
     for (size_t i = 0; i < all.size(); ++i) {
         const ScatterInstance& one = all[i];
         const Vec3d dir = normalized(one.position);
-        if (terrain.wildAt(dir) < 1.0) { continue; }
+        if (terrain.lifeAt(dir) < 1.0) { continue; }
         const TerrainSample& s = grounds[i].sample;
         const double slope = grounds[i].slopeDeg;
         // Cushions of some metres with paths between them, and drifts that leave whole clearings.
@@ -57,7 +57,7 @@ void scatterLowPlants(const TerrainModel& terrain, const NodeId& node, LowPlant 
         if (living) {
             const Climate air = terrain.climateAt(dir, s.heightM);
             if (plant == LowPlant::Greasewood && air.moisture >= 0.50) { continue; } // (wildFlora has none there)
-            const Flora f = wildFlora(terrain, dir, s, slope, air, terrain.natureAt(dir, 0.0).flow, 0.0);
+            const Flora f = wildFlora(terrain, dir, s, slope, air, terrain.flowAt(dir, s), 0.0);
             const double shade = scatterDensityAt(terrain, forest, dir, s, slope);
             const double damp = smoothstep(0.46, 0.66, air.moisture + 0.2 * static_cast<double>(s.flowMask));
             switch (plant) {
@@ -81,7 +81,7 @@ void scatterLowPlants(const TerrainModel& terrain, const NodeId& node, LowPlant 
             const NatureSample n = terrain.natureAt(dir, 0.0);
             const Landform form = terrain.landformAt(dir, 2.0);
             const double open = (1.0 - std::max(form.lava, 0.7 * form.cone)) * (1.0 - smoothstep(14.0, 27.0, slope));
-            const double wash = smoothstep(0.30, 0.58, n.flow), sand = smoothstep(0.1, 1.2, n.sandM), deep = smoothstep(2.0, 7.0, n.sandM);
+            const double wash = smoothstep(0.30, 0.58, n.flow), sand = smoothstep(0.1, 1.2, n.sandM), deep = terrain.nature()->duneLife > 0.0 ? 1.0 - std::max(1.0 - smoothstep(2.0, 7.0, n.sandM), terrain.duneRoomAt(dir, n.sandM, slope)) : smoothstep(2.0, 7.0, n.sandM);
             const double heap = smoothstep(0.08, 0.40, form.mound); // (each on the heap of sand it has caught, the plain between them left to the stones)
             share = plant == LowPlant::Greasewood ? open * (1.0 - deep) * std::max((0.05 + 0.62 * wash + 0.22 * n.alluvium) * (0.35 + 0.65 * clump), 0.75 * heap)
                                                   : open * (0.04 + 0.50 * sand + 0.25 * wash) * (1.0 - deep) * clump;

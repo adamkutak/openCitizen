@@ -70,6 +70,8 @@ struct GorgeSite {
     double liftM = 0.0; // how deep they are here beyond what the river's own size makes them
     double swayM = 0.0, jointsM = 0.0; // of the wall, to and fro
     double groundM = 0.0; // the land before any of this
+    double floors = 0.0;  // 0..1: rivers lie in broad floors
+    double broad = 1.0, fanM = 0.0, stepM = 0.0, wall = 0.0; // how broad they are here; a fan before a side valley, an older floor along the foot
 };
 
 struct RiverSample {
@@ -89,9 +91,11 @@ struct RiverSample {
     double gorge = 0.0;        // 0..1 how much of a gorge this is
     // The river to cut into a mesh too coarse for brooks: the nearest it can hold. (A brook that is only painted there must not end the broad river's cut.)
     double cutDistanceM = 1.0e30, cutHalfM = 0.0, cutWaterM = 0.0;
+    double room = 1.0;        // clear, where nothing was found: the nearest water may be a brook that no longer reaches while a broad river beyond it still does
     double clear = 1.0;       // 0 at the bank of any river near .. 1 where the last of them no longer reaches: room for hills (baked rivers)
     double floorM = -1.0e9;   // of the valley round this and every other river near: no land beside one lies lower (baked rivers)
     double bankM = -1.0e9;    // only its bank, as steep as gravel stands: what a river may raise where the land lies far below it
+    double openM = 0.0;       // what goes of the land beside a river, so that it has a floor as broad as it is big, and a foot of the slope behind (0 or less; baked rivers)
     double layM = 0.0;        // and how much the floor may raise beyond that, less and less toward the end of the river's reach
 };
 
@@ -133,6 +137,12 @@ public:
     RiverSample riverAt(const Vec3d& unitDir, Vec3d* driftMps = nullptr, Vec3d* surfaceNormal = nullptr) const;
     // The same with the bend already worked out (baked rivers share the map's).
     RiverSample riverAtBent(const Vec3d& unitDir, const Vec3d& bent, Vec3d* driftMps = nullptr, Vec3d* surfaceNormal = nullptr, const GorgeSite* gorges = nullptr) const;
+
+    // From the nearest bank of any river or lake, withinM at most (less than a cell of this net): smooth from the water outward, where riverAt ends with the river's own ground.
+    // Baked rivers: how high ground may lie that rises evenly (metres up for each metre away) from the beds of all rivers near; far above everything where none is. outAwayM: how far the lowest of them is.
+    double riseFrom(const Vec3d& bent, double rise, double bluffM, double& outAwayM, double mattersBelowM = 1.0e9) const; // (mattersBelowM: a level above it is not asked for, and may come out too high) // (bluffM: a wall of that height at their edge)
+    bool anyListedAt(const Vec3d& bent) const; // is there a river riverAtBent would look at?
+    double bankWithinM(const Vec3d& unitDir, double withinM, double* lakeLevelM = nullptr, double groundM = -1.0e9) const; // (groundM: the ground there; well above a lake's level it counts as far from it, in some places)
 
     // How far the land at a point is raised to level the basin it lies in; 0 on most land.
     double fillAt(const Vec3d& unitDir) const;

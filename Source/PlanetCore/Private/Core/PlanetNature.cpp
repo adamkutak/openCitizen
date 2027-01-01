@@ -236,10 +236,37 @@ bool NatureMap::save(const std::string& path, const NatureParams& params, const 
     return std::fclose(file) == 0 && ok;
 }
 
+bool CarvedHills::load(const std::string& path) {
+    std::FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file) { return false; }
+    char mark[8] = {}; int32_t side = 0; double head[4] = {};
+    bool ok = std::fread(mark, 1, 8, file) == 8 && std::memcmp(mark, "HILLS01", 8) == 0 && std::fread(&side, 4, 1, file) == 1 && side >= 64 && side <= 8192 && std::fread(head, 8, 4, file) == 4 && head[3] > 1.0 && head[3] < 1000.0;
+    std::vector<uint16_t> added;
+    if (ok) { added.resize(static_cast<size_t>(side) * static_cast<size_t>(side)); ok = std::fread(added.data(), 2, added.size(), file) == added.size() && std::fgetc(file) == EOF; }
+    std::fclose(file);
+    if (!ok) { return false; }
+    Side = side; CellM = head[3]; Mid = normalized(Vec3d(head[0], head[1], head[2])); East = normalized(cross(Vec3d(0.0, 0.0, 1.0), Mid)); North = cross(Mid, East); Added.swap(added);
+    return true;
+}
+
+double CarvedHills::at(const Vec3d& unitDir, double radiusM) const {
+    const double up = dot(unitDir, Mid);
+    if (Side == 0 || up < 0.9) { return 0.0; }
+    const double x = dot(unitDir, East) / up * radiusM / CellM + 0.5 * Side, y = dot(unitDir, North) / up * radiusM / CellM + 0.5 * Side;
+    if (!(x > 2.0 && y > 2.0 && x < Side - 3.0 && y < Side - 3.0)) { return 0.0; }
+    // (A curve through sixteen knots with no kink in its slope: the light would show every knot.)
+    const int i = static_cast<int>(x), j = static_cast<int>(y);
+    const auto weights = [](double t, double* w) { const double u = 1.0 - t; w[0] = u * u * u / 6.0; w[1] = (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0; w[2] = (3.0 * u * u * u - 6.0 * u * u + 4.0) / 6.0; w[3] = t * t * t / 6.0; };
+    double wx[4], wy[4], sum = 0.0; weights(x - i, wx); weights(y - j, wy);
+    for (int b = 0; b < 4; ++b) { const uint16_t* row = &Added[static_cast<size_t>(j - 1 + b) * static_cast<size_t>(Side) + static_cast<size_t>(i - 1)]; sum += wy[b] * (wx[0] * row[0] + wx[1] * row[1] + wx[2] * row[2] + wx[3] * row[3]); }
+    return sum * 0.02;
+}
+
 bool NatureMap::load(const std::string& path) {
     std::FILE* file = std::fopen(path.c_str(), "rb");
     if (!file) { return false; }
     Path = path;
+    Hills.reset(); { auto carved = std::make_shared<CarvedHills>(); if (carved->load(path.substr(0, path.find_last_of("/\\") + 1) + "start_hills.bin")) { Hills = carved; } }
     FileHeader head{};
     bool ok = std::fread(&head, sizeof head, 1, file) == 1 && (std::memcmp(head.magic, "PNATURE2", 8) == 0 || std::memcmp(head.magic, "PNATURE3", 8) == 0) &&
               head.cells >= 64 && head.cells <= 8192 && head.marks >= 64 && head.marks <= head.cells && head.radiusM > 1000.0f;
@@ -368,6 +395,13 @@ double NatureMap::clearOfLakes(const Vec3d& unitDir) const {
     const int n = Height[0].n;
     const double x = (a + 1.0) * 0.5 * n, y = (b + 1.0) * 0.5 * n;
     const int i = static_cast<int>(clampd(x, 0.0, n - 1.0)), j = static_cast<int>(clampd(y, 0.0, n - 1.0));
+    // (Mostly there is none about: the blocks of eight cells say so at once.)
+    if (i > 0 && j > 0 && i + 1 < n && j + 1 < n) {
+        const uint32_t blocks = (static_cast<uint32_t>(n) + 7) / 8;
+        bool any = false;
+        for (int v = (j - 1) / 8; v <= (j + 1) / 8; ++v) { for (int u = (i - 1) / 8; u <= (i + 1) / 8; ++u) { const size_t block = (static_cast<size_t>(face) * blocks + static_cast<size_t>(v)) * blocks + static_cast<size_t>(u); any = any || (LakeBlocks[block / 64] >> (block % 64) & 1u); } }
+        if (!any) { return 1.0; }
+    }
     double near = 1.0;
     for (int v = j - 1; v <= j + 1; ++v) {
         for (int u = i - 1; u <= i + 1; ++u) {
@@ -435,7 +469,40 @@ NatureMap::Crest NatureMap::crestAt(const Vec3d& unitDir, double reachM, double 
     return {c * left * left * ridge, off, ridge, across * ((slope < 0.0 ? -1.0 : 1.0) * 2.0 * c * left * ridge)};
 }
 
-NatureSample NatureMap::at(const Vec3d& unitDir, double minWavelengthM) const {
+void NatureMap::ruggedAt(const Vec3d& unitDir, double wideM, double widerM, double& wide, double& wider) const {
+    wide = wider = 0.0;
+    if (Height.empty()) { return; }
+    int face = 0;
+    double a = 0.0, b = 0.0;
+    locate(unitDir, face, a, b);
+    for (const double metres : {wideM, widerM}) {
+        double& out = metres == wideM ? wide : wider;
+        const double wanted = metres > 2.0 * CellM ? std::log2(metres / (2.0 * CellM)) : 0.0;
+        const double depth = std::min(wanted, static_cast<double>(Height.size() - 1)), edge = 2.0 / Height[static_cast<size_t>(static_cast<int>(depth))].n;
+        if (std::max(std::fabs(a), std::fabs(b)) > 1.0 - edge) { out = at(unitDir, metres).rugged; continue; } // (where the faces pass into each other)
+        const double depthOfMarks = std::max(depth, static_cast<double>(FirstMarks));
+        const int first = static_cast<int>(depthOfMarks);
+        const double part = depthOfMarks - first;
+        double mark = 0.0;
+        for (int l = first; l <= first + (part > 0.0 ? 1 : 0); ++l) {
+            const double share = l == first ? 1.0 - part : part;
+            const Level& level = Height[static_cast<size_t>(l)];
+            const int n = level.n, w = n + 2 * kBorder;
+            const double x = (a + 1.0) * 0.5 * n, y = (b + 1.0) * 0.5 * n;
+            const int i = std::clamp(static_cast<int>(x), 0, n - 1), j = std::clamp(static_cast<int>(y), 0, n - 1);
+            const double fx = x - i, fy = y - j;
+            const double wx[3] = {0.5 * (1.0 - fx) * (1.0 - fx), 0.5 + fx * (1.0 - fx), 0.5 * fx * fx};
+            const double wy[3] = {0.5 * (1.0 - fy) * (1.0 - fy), 0.5 + fy * (1.0 - fy), 0.5 * fy * fy};
+            for (int q = 0; q < 3; ++q) {
+                const uint8_t* row = &level.marks[static_cast<size_t>((face * w + j - 1 + q + kBorder) * w + i - 1 + kBorder) * kMarks];
+                for (int c = 0; c < 3; ++c) { const double k = share * wy[q] * wx[c]; mark += k * row[c * kMarks + 6]; } // (added up in the order of at(), to the last digit)
+            }
+        }
+        out = mark / 255.0;
+    }
+}
+
+template <bool Marks> NatureSample NatureMap::read(const Vec3d& unitDir, double minWavelengthM, bool evenSeabed) const {
     NatureSample out;
     if (Height.empty()) { return out; }
     const double wanted = minWavelengthM > 2.0 * CellM ? std::log2(minWavelengthM / (2.0 * CellM)) : 0.0;
@@ -487,6 +554,20 @@ NatureSample NatureMap::at(const Vec3d& unitDir, double minWavelengthM) const {
                 hy += dy[q] * line;
                 hx += wy[q] * (row[0] * dx[0] + row[1] * dx[1] + row[2] * dx[2] + row[3] * dx[3]);
             }
+            if (const double deep = LowM + h * span; evenSeabed && deep < -1.5) {
+                // (What lies deeper than the rounder curve is mostly the swing of this one.)
+                const double ux = x + 0.5, uy = y + 0.5;
+                const int ci = std::clamp(static_cast<int>(ux), 0, n - 1), cj = std::clamp(static_cast<int>(uy), 0, n - 1);
+                const double fx = ux - ci, fy = uy - cj;
+                const double bx[3] = {0.5 * (1.0 - fx) * (1.0 - fx), 0.5 + fx * (1.0 - fx), 0.5 * fx * fx}, by[3] = {0.5 * (1.0 - fy) * (1.0 - fy), 0.5 + fy * (1.0 - fy), 0.5 * fy * fy};
+                double rounder = 0.0;
+                for (int q = 0; q < 3; ++q) {
+                    const uint16_t* row = &level.height[static_cast<size_t>((face * w + cj - 1 + q + kBorder) * w + ci - 1 + kBorder)];
+                    rounder += by[q] * (row[0] * bx[0] + row[1] * bx[1] + row[2] * bx[2]);
+                }
+                const double floorM = std::min(LowM + rounder * span, -1.5);
+                if (deep < floorM) { h = (floorM + 0.1 * (deep - floorM) - LowM) / span; hx *= 0.1; hy *= 0.1; }
+            }
             height += share * h;
             da += share * hx * 0.5 * n;
             db += share * hy * 0.5 * n;
@@ -495,7 +576,7 @@ NatureSample NatureMap::at(const Vec3d& unitDir, double minWavelengthM) const {
         const double depthOfMarks = std::max(depth, static_cast<double>(FirstMarks));
         const int firstOfMarks = static_cast<int>(depthOfMarks);
         const double partOfMarks = depthOfMarks - firstOfMarks;
-        for (int l = firstOfMarks; l <= firstOfMarks + (partOfMarks > 0.0 ? 1 : 0); ++l) {
+        for (int l = firstOfMarks; Marks && l <= firstOfMarks + (partOfMarks > 0.0 ? 1 : 0); ++l) {
             const double share = l == firstOfMarks ? 1.0 - partOfMarks : partOfMarks;
             const Level& level = Height[static_cast<size_t>(l)];
             const int n = level.n, w = n + 2 * kBorder;
@@ -536,5 +617,7 @@ NatureSample NatureMap::at(const Vec3d& unitDir, double minWavelengthM) const {
     out.rugged = marks[6] / 255.0;
     return out;
 }
+NatureSample NatureMap::at(const Vec3d& unitDir, double minWavelengthM, bool evenSeabed) const { return read<true>(unitDir, minWavelengthM, evenSeabed); }
+NatureSample NatureMap::formAt(const Vec3d& unitDir, double minWavelengthM) const { return read<false>(unitDir, minWavelengthM, false); }
 
 } // namespace planet

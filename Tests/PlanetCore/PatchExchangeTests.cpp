@@ -1,8 +1,11 @@
+#include "PlanetNoise.h"
 #include "PlanetPatchExchange.h"
+#include "PlanetSizes.h"
 #include "TestHarness.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <unordered_set>
 
 using namespace planet;
@@ -263,6 +266,34 @@ TEST(arrival_on_foot_draws_the_near_ground_first_and_no_stand_in_overlaps) {
     }
 }
 
+TEST(on_the_way_down_large_tiles_near_by_give_way_in_steps) {
+    const auto p=arden();
+    for (const Vec3d& at : {valley, normalized(Vec3d{1.,1.,.98}), normalized(Vec3d{-.2,.9,.4})}) {
+        const auto above=view(at,8000.,p), leaves=view(at,300.,p); size_t largest[2]={};
+        for (const size_t stepped : {size_t{9},size_t{80}}) {
+            Stream s; for (const NodeId& n:above) s.shown.insert(packNodeId(n));
+            const size_t near=std::min<size_t>(80,leaves.size());
+            s.plan=planTerrainStream({s.shown.begin(),s.shown.end()},leaves,5,near,4,stepped);
+            const Keys close=[&] { Keys k; for (size_t i=0;i<near;++i) k.insert(packNodeId(leaves[i])); return k; }();
+            size_t& most=largest[stepped>9];
+            for (const auto& x:s.plan.exchanges) for (const uint64_t key:x.reveal) if (close.count(key)) { most=std::max(most,x.reveal.size()); break; }
+            std::vector<uint64_t> asked;
+            for (const auto& x:s.plan.exchanges) asked.insert(asked.end(),x.reveal.begin(),x.reveal.end());
+            for (size_t i=0;i<asked.size();++i) {
+                s.ready.insert(asked[i]);
+                if (i%16==0) { while (s.publish()) {} checkFrontier(s.shown); }
+            }
+            while (s.publish()) {}
+            // (Seen from higher up the horizon was wider; what lies beyond the new one goes later.)
+            size_t missing=0; for (const NodeId& n:leaves) missing+=!s.shown.count(packNodeId(n));
+            CHECK(missing==0);
+        }
+        // (Whole, a tile waits for all that is under it: that was the wall beside finished ground.)
+        CHECK(largest[1]<=8);
+        CHECK(largest[0]>=largest[1]);
+    }
+}
+
 TEST(jump_spool_retains_both_horizons_and_picks_the_two_camera_tiles_first) {
     const auto p=arden();
     const Vec3d corner=normalized({1.,1.,1.});
@@ -375,6 +406,211 @@ TEST(whole_horizon_is_disjoint_during_flight_and_after_a_partial_restart) {
             }
         }
     }
+}
+
+TEST(land_watch_counts_only_while_land_is_wanted) {
+    LandWatch w;
+    CHECK(!w.late(true, 0, 10.0));
+    CHECK(!w.late(true, 5, 12.0));
+    CHECK(!w.late(false, 5, 12.1));
+    // A quiet minute, then four tiles are asked for: nobody has waited yet. (43 minutes of play brought 62 false alarms by this.)
+    CHECK(!w.late(false, 5, 72.0));
+    CHECK(!w.late(true, 5, 72.1));
+    CHECK(!w.late(true, 5, 75.0));
+    CHECK(!w.late(true, 9, 75.05));
+    // None arrives: said after three seconds, and again after three more.
+    CHECK(!w.late(true, 9, 78.0));
+    CHECK(w.late(true, 9, 78.2));
+    CHECK(!w.late(true, 9, 79.0));
+    CHECK(w.late(true, 9, 81.3));
+    CHECK(!w.late(true, 10, 81.4));
+}
+
+// (coarseness given: the way down in even steps, neighbours never far apart.)
+TEST(even_steps_go_two_levels_at_a_time_and_end_at_what_is_wanted) {
+    const double r = kArdenRadiusM;
+    uint64_t lot = 7;
+    const auto roll = [&] { return hashToUnit(lot = mix64(lot + 1)); };
+    LodParams lod;
+    lod.radiusM = r; lod.maxHeightM = 6000.0; lod.minLevel = 4; lod.maxLevel = 17; lod.splitDistanceFactor = 1.6;
+    for (int k = 0; k < 90; ++k) {
+        const double z = 1.8 * roll() - 0.9, a = 6.283 * roll(), q = std::sqrt(1.0 - z * z);
+        const Vec3d d(q * std::cos(a), q * std::sin(a), z), side = normalized(cross(d, Vec3d(0, 0, 1)));
+        const double from = std::pow(10.0, 1.0 + 4.5 * roll()), to = std::pow(10.0, 0.4 + 4.0 * roll());
+        const Vec3d now = normalized(d * r + side * (4000.0 * roll())) * (r + to);
+        std::vector<NodeId> was, want;
+        selectLeaves(d * (r + from), 0.0, lod, was);
+        selectLeaves(now, 0.0, lod, want);
+        orderTerrainLeaves(want, normalized(now), 17);
+        std::unordered_set<uint64_t> shown;
+        for (const auto& n : was) { if (k % 3 != 1 || roll() > 0.3) { shown.insert(packNodeId(n)); } } // (every third time with holes)
+        if (k % 7 == 0) { shown.clear(); }
+        const auto plan = planTerrainStream({shown.begin(), shown.end()}, want, to > 0.02 * r ? 3 : 5, 9 + static_cast<size_t>(40.0 * roll()), 4, 9,
+            [&](const NodeId& n) { const double e = nodeEdgeLengthM(n, r); return e / std::max(to, length(nodeCenterDirection(n) * r - now) - 0.7 * e); });
+        for (const auto& c : plan.exchanges) {
+            CHECK(!c.reveal.empty());
+            for (auto key : c.retire) { CHECK(shown.erase(key) == 1); }
+            for (auto key : c.reveal) {
+                CHECK(shown.insert(key).second);
+                if (c.retire.size() == 1) { CHECK(unpackNodeId(key).level <= unpackNodeId(c.retire.front()).level + 2); }
+            }
+        }
+        for (const auto& n : want) { CHECK(shown.count(packNodeId(n)) == 1); }
+        checkFrontier(shown);
+    }
+}
+
+// (one level at a time, with merges brought forward: no holes, the same end, never more than one level finer in one exchange, and what stands too much goes first.)
+TEST(single_steps_keep_the_ground_whole_and_merge_first_when_too_much_stands) {
+    const double r = kArdenRadiusM;
+    uint64_t lot = 5;
+    const auto roll = [&] { return hashToUnit(lot = mix64(lot + 1)); };
+    LodParams lod;
+    lod.radiusM = r; lod.maxHeightM = 6000.0; lod.minLevel = 4; lod.maxLevel = 17; lod.splitDistanceFactor = 1.3;
+    int first = 0, crowded = 0;
+    for (int k = 0; k < 60; ++k) {
+        const double z = 1.8 * roll() - 0.9, a = 6.283 * roll(), q = std::sqrt(1.0 - z * z), high = 20.0 * std::pow(200.0, roll());
+        const Vec3d d(q * std::cos(a), q * std::sin(a), z), way = normalized(cross(d, Vec3d(0.0, 0.0, 1.0)));
+        const Vec3d eye = d * (r + high), next = normalized(d * r + way * 1200.0) * (r + high);
+        std::vector<NodeId> was, want;
+        selectLeaves(eye, 0.0, lod, was);
+        selectLeavesAlong(next, 0.0, normalized(d * r + way * 1600.0) * (r + high), 0.0, lod, want);
+        orderTerrainLeaves(want, normalized(next), 17);
+        std::unordered_set<uint64_t> shown;
+        for (const auto& n : was) { if (k % 3 != 1 || roll() > 0.3) { shown.insert(packNodeId(n)); } }
+        TileSteps steps;
+        steps.levels = 1; steps.most = k % 2 ? shown.size() / 2 : 0;
+        const auto plan = planTerrainStream({shown.begin(), shown.end()}, want, 5, 9, 4, 9,
+            [&](const NodeId& n) { const double e = nodeEdgeLengthM(n, r); return e / std::max(high, length(nodeCenterDirection(n) * r - next) - 0.7 * e); }, {}, steps);
+        const auto merges = [](const PatchExchange& c) { return c.reveal.size() == 1 && c.retire.size() > 1; };
+        if (steps.most && std::any_of(plan.exchanges.begin() + std::ptrdiff_t(plan.coverEnd), plan.exchanges.end(), merges)) { ++crowded; first += merges(plan.exchanges[plan.coverEnd]); }
+        for (const auto& c : plan.exchanges) {
+            CHECK(!c.reveal.empty());
+            for (auto key : c.retire) { CHECK(shown.erase(key) == 1); }
+            for (auto key : c.reveal) {
+                CHECK(shown.insert(key).second);
+                if (c.retire.size() == 1) { CHECK(unpackNodeId(key).level <= unpackNodeId(c.retire.front()).level + 1); }
+            }
+        }
+        for (const auto& n : want) { CHECK(shown.count(packNodeId(n)) == 1); }
+        checkFrontier(shown);
+    }
+    CHECK(crowded > 10);
+    CHECK(first == crowded);
+}
+
+// (what is due along the way is at least as fine as what is due from any point of it, without gaps; and from a place to the same place it is what that place asks for.)
+TEST(leaves_along_the_way_serve_every_eye_on_it) {
+    const double r = kArdenRadiusM;
+    LodParams lod;
+    lod.radiusM = r; lod.maxHeightM = 6000.0; lod.minLevel = 4; lod.maxLevel = 17; lod.splitDistanceFactor = 1.3;
+    for (int k = 0; k < 12; ++k) {
+        const double a = 0.5 * k + 0.1, z = 0.8 * std::sin(1.7 * k), q = std::sqrt(1.0 - z * z), high = 15.0 * std::pow(1.8, k);
+        const Vec3d d(q * std::cos(a), q * std::sin(a), z), from = d * (r + high), to = normalized(d * r + normalized(cross(d, Vec3d(0.0, 0.0, 1.0))) * (100.0 + 200.0 * k)) * (r + high);
+        std::vector<NodeId> along, one;
+        selectLeavesAlong(from, 0.0, to, 0.0, lod, along);
+        std::unordered_set<uint64_t> has;
+        for (const auto& n : along) { has.insert(packNodeId(n)); }
+        CHECK(has.size() == along.size());
+        checkFrontier(has);
+        for (double at : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+            selectLeaves(from + (to - from) * at, 0.0, lod, one);
+            for (NodeId n : one) { // (either it, or finer ones under it: no tile above it)
+                while (n.level > 0) { n.x >>= 1; n.y >>= 1; --n.level; CHECK(has.count(packNodeId(n)) == 0); }
+            }
+        }
+        selectLeavesAlong(from, 0.0, from, 0.0, lod, along);
+        selectLeaves(from, 0.0, lod, one);
+        CHECK(along.size() == one.size());
+        has.clear();
+        for (const auto& n : along) { has.insert(packNodeId(n)); }
+        for (const auto& n : one) { CHECK(has.count(packNodeId(n)) == 1); }
+    }
+}
+
+// (ahead given: what is only passed through on the way to the landing place makes few tiles; no holes, the same end, and the place itself after far less work.)
+TEST(narrow_steps_reach_the_landing_place_with_few_tiles_and_end_the_same) {
+    const double r = kArdenRadiusM;
+    uint64_t lot = 11;
+    const auto roll = [&] { return hashToUnit(lot = mix64(lot + 1)); };
+    LodParams lod;
+    lod.radiusM = r; lod.maxHeightM = 6000.0; lod.minLevel = 4; lod.maxLevel = 16; lod.splitDistanceFactor = 1.3;
+    double whole = 0.0, narrow = 0.0;
+    for (int k = 0; k < 40; ++k) {
+        const double z = 1.8 * roll() - 0.9, a = 6.283 * roll(), q = std::sqrt(1.0 - z * z), high = 2000.0 + 6000.0 * roll(); // (from higher up no such land is wanted yet)
+        const Vec3d d(q * std::cos(a), q * std::sin(a), z), eye = d * (r + high);
+        ArrivalView land;
+        land.positionM = normalized(d * r + normalized(cross(d, Vec3d(0, 0, 1))) * (0.3 * high)) * (r + 0.1 * high);
+        const Vec3d foot = normalized(land.positionM);
+        std::vector<NodeId> was, want;
+        selectLeaves(d * (r + 5.0 * r), 0.0, lod, was);
+        selectLeaves(eye, 0.0, lod, want, &land);
+        orderTerrainLeaves(want, d, 16, &land);
+        const TileAhead ahead = [&](const NodeId& n) { const double e = nodeEdgeLengthM(n, r); return e > 800.0 && length(nodeCenterDirection(n) - foot) * r - 0.71 * e < 600.0; };
+        const TileCoarseness coarse = [&](const NodeId& n) { const double e = nodeEdgeLengthM(n, r); return (ahead(n) ? 1e4 : 1.0) * e / std::max(high, length(nodeCenterDirection(n) * r - eye) - 0.7 * e); };
+        for (int way = 0; way < 2; ++way) {
+            std::unordered_set<uint64_t> shown;
+            for (const auto& n : was) { shown.insert(packNodeId(n)); }
+            const auto plan = planTerrainStream({shown.begin(), shown.end()}, want, 5, 9, 4, 9, coarse, way ? ahead : TileAhead{});
+            const auto there = [&] { for (uint64_t key : shown) { if (ahead(unpackNodeId(key))) { return false; } } return true; };
+            int made = 0, until = -1;
+            for (const auto& c : plan.exchanges) {
+                for (auto key : c.retire) { CHECK(shown.erase(key) == 1); }
+                for (auto key : c.reveal) { CHECK(shown.insert(key).second); ++made; }
+                if (until < 0 && there()) { until = made; }
+            }
+            for (const auto& n : want) { CHECK(shown.count(packNodeId(n)) == 1); }
+            checkFrontier(shown);
+            CHECK(until > 0);
+            (way ? narrow : whole) += until;
+        }
+    }
+    std::printf("    tiles until the landing place carries a wood: whole steps %.0f, narrow %.0f\n", whole / 40.0, narrow / 40.0);
+    CHECK(narrow < 0.7 * whole);
+}
+
+// After a leap: no hole that the picture shows stands behind any other work, the far too coarse follows at once, nothing is lost or doubled, and the end is what is wanted.
+TEST(land_in_the_picture_comes_before_the_land_behind_the_eye) {
+    const auto p = arden();
+    const double r = p.radiusM, high = 300.0;
+    const Vec3d up = normalized(Vec3d(.31, -.52, .47)), on = normalized(cross(up, {0., 0., 1.})), eye = up * (r + high);
+    const auto want = view(up, high, p);
+    const TileCoarseness coarse = [&](const NodeId& n) { const double e = nodeEdgeLengthM(n, r); return e / std::max(high, length(nodeCenterDirection(n) * r - eye) - .7 * e); };
+    const TileAhead seen = [&](const NodeId& n) { const Vec3d to = nodeCenterDirection(n) * r - eye; return dot(to, on) > .4 * length(to) - nodeEdgeLengthM(n, r) && length(to) < 55000.; };
+    const std::vector<uint64_t> there;
+    TileSteps steps; steps.seen = seen;
+    auto today = planTerrainStream(there, want, 5, 0, 4, 9, coarse), next = planTerrainStream(there, want, 5, 0, 4, 9, coarse, {}, steps);
+    const auto kind = [&](const PatchExchange& c) { return c.retire.empty() ? (seen(unpackNodeId(c.reveal.front())) ? 0 : 2) : coarse(unpackNodeId(c.retire.front())) >= steps.urgent ? 1 : 3; };
+    int last = 0, holes = 0, urgent = 0;
+    for (const auto& c : next.exchanges) { const int k = kind(c); CHECK(k >= last); last = k; holes += k == 0; urgent += k == 1; }
+    CHECK(holes > 3); CHECK(urgent > 0);
+    const auto sorted = [](const TerrainPlan& plan) { std::vector<std::vector<uint64_t>> all; for (const auto& c : plan.exchanges) { auto one = c.reveal; one.insert(one.end(), c.retire.begin(), c.retire.end()); all.push_back(one); } std::sort(all.begin(), all.end()); return all; };
+    CHECK(sorted(today) == sorted(next));
+    Keys shown, ready;
+    for (const auto& c : next.exchanges) { for (auto k : c.reveal) { CHECK(ready.insert(k).second); } }
+    for (int guard = 0; guard < 4000 && publishTerrain(next.exchanges, 6, [&](uint64_t k) { return shown.count(k) > 0; }, [&](uint64_t k) { return ready.count(k) > 0; },
+        [&](const PatchExchange& c) { for (auto k : c.retire) { shown.erase(k); } for (auto k : c.reveal) { shown.insert(k); } }) > 0; ++guard) { checkFrontier(shown); }
+    Keys end; for (const auto& n : want) { end.insert(packNodeId(n)); }
+    CHECK(shown == end);
+}
+
+// From 300 m the missing land in the picture comes as large as it looks: the view is closed after a few tiles, the nine nearest keep their own shape, and nothing else changes.
+TEST(missing_land_comes_as_large_as_it_looks) {
+    const auto p = arden();
+    const double r = p.radiusM, high = 300.0;
+    const Vec3d up = normalized(Vec3d(.31, -.52, .47)), on = normalized(cross(up, {0., 0., 1.})), eye = up * (r + high);
+    const auto want = view(up, high, p);
+    const TileCoarseness coarse = [&](const NodeId& n) { const double e = nodeEdgeLengthM(n, r); return e / std::max(high, length(nodeCenterDirection(n) * r - eye) - .7 * e); };
+    TileSteps steps; steps.seen = [&](const NodeId& n) { const Vec3d to = nodeCenterDirection(n) * r - eye; return dot(to, on) > .4 * length(to) - nodeEdgeLengthM(n, r) && length(to) < 55000.; };
+    auto near = planTerrainStream({}, want, 5, 9, 4, 9, coarse, {}, steps);
+    steps.bySize = true;
+    auto large = planTerrainStream({}, want, 5, 9, 4, 9, coarse, {}, steps);
+    double last = 1e300; int holes = 0;
+    for (const auto& c : large.exchanges) { if (!c.retire.empty() || !steps.seen(unpackNodeId(c.reveal.front()))) { break; } const double now = coarse(unpackNodeId(c.reveal.front())); CHECK(now <= last); last = now; ++holes; }
+    CHECK(holes > 12);
+    const auto sorted = [](const TerrainPlan& plan) { std::vector<std::vector<uint64_t>> all; for (const auto& c : plan.exchanges) { auto one = c.reveal; one.insert(one.end(), c.retire.begin(), c.retire.end()); all.push_back(one); } std::sort(all.begin(), all.end()); return all; };
+    CHECK(sorted(near) == sorted(large));
+    for (size_t i = 0; i < 9; ++i) { const uint64_t own = packNodeId(want[i]); CHECK(std::any_of(large.exchanges.begin(), large.exchanges.end(), [&](const PatchExchange& c) { return c.retire.empty() && c.reveal.front() == own; })); }
 }
 
 TEST(orbital_parent_refines_in_bounded_steps_without_holes_or_overlap) {

@@ -82,6 +82,7 @@ NodeId ancestor(NodeId n, int level) {
 struct RankedExchange {
     size_t rank;
     PatchExchange exchange;
+    double coarse = 0.0;
 };
 using Ranks = std::unordered_map<uint64_t, size_t>;
 
@@ -121,6 +122,33 @@ void refine(PatchExchange change, const Ranks& ranks, size_t nearCount, std::vec
         if (child.reveal.size() > 1) refine(std::move(child), ranks, nearCount, out);
     }
 }
+
+// The same in even steps: two levels at a time. A step is never more urgent than the one it waits for.
+void stepEvenly(PatchExchange change, const Ranks& ranks, const TileCoarseness& coarseness, const TileAhead& ahead, int levels, double atMost, std::vector<RankedExchange>& out) {
+    const size_t rank = ranks.count(change.reveal.front()) ? ranks.at(change.reveal.front()) : 0;
+    double coarse = 0.0;
+    for (const uint64_t key : change.retire) coarse = std::max(coarse, coarseness(unpackNodeId(key)));
+    coarse = std::min(coarse, atMost);
+    std::vector<PatchExchange> children;
+    if (change.retire.size() == 1) {
+        const int whole = unpackNodeId(change.retire.front()).level + levels;
+        const bool narrow = levels > 1 && ahead && ahead(unpackNodeId(change.retire.front()));
+        std::unordered_map<uint64_t, size_t> at;
+        for (const uint64_t key : change.reveal) {
+            const NodeId leaf = unpackNodeId(key);
+            const int next = narrow && leaf.level >= whole && !ahead(ancestor(leaf, whole - 1)) ? whole - 1 : whole;
+            const uint64_t id = leaf.level > next ? packNodeId(ancestor(leaf, next)) : key;
+            const auto found = at.emplace(id, children.size());
+            if (found.second) children.push_back({{key}, {id}}); else children[found.first->second].reveal.push_back(key);
+        }
+        change.reveal.clear();
+        for (const auto& child : children) change.reveal.push_back(child.retire.front());
+    }
+    out.push_back({rank, std::move(change), coarse});
+    for (auto& child : children) {
+        if (child.reveal.size() > 1 || child.reveal.front() != child.retire.front()) stepEvenly(std::move(child), ranks, coarseness, ahead, levels, coarse, out);
+    }
+}
 } // namespace
 
 void orderTerrainLeaves(std::vector<NodeId>& desired, const Vec3d& cameraDir, int maxLevel,
@@ -153,12 +181,12 @@ void orderTerrainLeaves(std::vector<NodeId>& desired, const Vec3d& cameraDir, in
 
 TerrainPlan planTerrainStream(const std::vector<uint64_t>& visible,
                               const std::vector<NodeId>& nearestFirst, int horizonLevel,
-                              size_t nearCount, int standsFor) {
+                              size_t nearCount, int standsFor, size_t stepped, const TileCoarseness& coarseness, const TileAhead& ahead, const TileSteps& steps) {
     auto changes = planPatchExchanges(visible, nearestFirst);
     if (horizonLevel < 0 || changes.empty()) return {std::move(changes), 0};
 
-    // Where coarser ground is already on screen every step in between costs a patch more: there only the very nearest take them.
-    const size_t splitCount = std::min<size_t>(nearCount, 9);
+    // Where coarser ground is already on screen every step in between costs a patch more: there only the very nearest take them (stepped).
+    const size_t splitCount = std::min<size_t>(nearCount, stepped);
     Ranks ranks;
     ranks.reserve(nearestFirst.size());
     for (size_t i=0; i<nearestFirst.size(); ++i) ranks.emplace(packNodeId(nearestFirst[i]),i);
@@ -209,6 +237,7 @@ TerrainPlan planTerrainStream(const std::vector<uint64_t>& visible,
         const auto rank = ranks.at(key);
         if (!change.retire.empty()) {
             if (fillsTerrainHole(change)) cover.push_back({rank, std::move(change)});
+            else if (coarseness) stepEvenly(std::move(change), ranks, coarseness, ahead, std::max(1, steps.levels), 1e300, replacements);
             else refine(std::move(change), ranks, splitCount, replacements);
             continue;
         }
@@ -236,14 +265,29 @@ TerrainPlan planTerrainStream(const std::vector<uint64_t>& visible,
         if (change.reveal.size()==1) {
             change.retire.clear();
         } else {
-            replacements.push_back({group.rank, std::move(change)});
+            if (coarseness) stepEvenly(std::move(change), ranks, coarseness, ahead, std::max(1, steps.levels), 1e300, replacements);
+            else replacements.push_back({group.rank, std::move(change)});
             change = {{seed},{}};
         }
     }
 
-    std::stable_sort(replacements.begin(),replacements.end(),[](const auto& a,const auto& b) {
-        return a.rank < b.rank;
+    std::stable_sort(replacements.begin(),replacements.end(),[&](const auto& a,const auto& b) {
+        return coarseness ? a.coarse > b.coarse : a.rank < b.rank;
     });
+    if (steps.most > 0 && visible.size() > steps.most) {
+        std::vector<std::size_t> merges;
+        for (std::size_t i = 0; i < replacements.size(); ++i) {
+            const auto& c = replacements[i].exchange;
+            if (c.reveal.size() == 1 && c.retire.size() > 1) merges.push_back(i);
+        }
+        std::stable_sort(merges.begin(), merges.end(), [&](std::size_t a, std::size_t b) {
+            return replacements[a].exchange.retire.size() > replacements[b].exchange.retire.size();
+        });
+        merges.resize(std::min<std::size_t>(merges.size(), 3));
+        std::sort(merges.begin(), merges.end());
+        for (std::size_t k = 0; k < merges.size(); ++k) // (each goes to the front, the others keep their order)
+            std::rotate(replacements.begin() + std::ptrdiff_t(k), replacements.begin() + std::ptrdiff_t(merges[k]), replacements.begin() + std::ptrdiff_t(merges[k]) + 1);
+    }
     TerrainPlan result;
     result.exchanges.reserve(cover.size()+replacements.size());
     auto fillIt = cover.begin();
@@ -251,11 +295,23 @@ TerrainPlan planTerrainStream(const std::vector<uint64_t>& visible,
     // Prioritise the same locality for job launch and for publication.
     // A horizon seed consuming even one slot used to delay a ready large
     // exchange until every unrelated seed had finished.
-    for (size_t i=0; i<nearCount; ++i) {
+    // From above the nearest tiles lie under the picture's lower edge, and thirty of them, three seconds, stood before the land one sees: there the missing land comes as large as it looks.
+    const bool bySize = coarseness && steps.seen && steps.bySize;
+    for (size_t i=0; !bySize && i<nearCount; ++i) {
         while (fillIt != cover.end() && fillIt->rank==i)
             result.exchanges.push_back(std::move((fillIt++)->exchange));
-        while (splitIt != replacements.end() && splitIt->rank==i)
+        while (!coarseness && splitIt != replacements.end() && splitIt->rank==i)
             result.exchanges.push_back(std::move((splitIt++)->exchange));
+    }
+    // A stand-in of 49 km under the whole middle distance waited for a hundred others, most of them behind the eye, and a finished wood waited with it for 25 seconds.
+    if (coarseness && steps.seen && fillIt != cover.end()) {
+        const auto unseen = std::stable_partition(fillIt, cover.end(), [&](const auto& piece) { return steps.seen(unpackNodeId(piece.exchange.reveal.front())); });
+        if (bySize) {
+            for (auto it = fillIt; it != unseen; ++it) it->coarse = coarseness(unpackNodeId(it->exchange.reveal.front()));
+            std::stable_sort(fillIt, unseen, [](const auto& a, const auto& b) { return a.coarse > b.coarse; });
+        }
+        for (; fillIt != unseen; ++fillIt) result.exchanges.push_back(std::move(fillIt->exchange));
+        for (; splitIt != replacements.end() && splitIt->coarse >= steps.urgent; ++splitIt) result.exchanges.push_back(std::move(splitIt->exchange));
     }
     for (; fillIt!=cover.end(); ++fillIt) result.exchanges.push_back(std::move(fillIt->exchange));
     if (!cover.empty()) result.coverEnd = result.exchanges.size();

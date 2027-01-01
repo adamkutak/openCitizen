@@ -45,6 +45,9 @@ struct Flora {
     double rise = 0.0; // -1 where water stands between the swells and old beds of a plain .. 1 on their dry backs
 };
 // How much of a lava sheet has caught soil enough for roots, 0..1 of the rock's own share: its cracks and hollows, where it is neither dry nor frozen.
+// How steep the ground is on each of four equal shares of a texel fineM wide that shows the slope seen (rise over run), in land this rugged. A narrow texel knows its slope and parts it a little; from a
+// kilometre on it knows nothing, and the land's own ruggedness says it all. (Fitted on 60,000 places of Arden at eight widths; the same for hills and for torn country.)
+PLANET_API void slopesInside(double seen, double rugged, double fineM, double (&slope)[4]);
 PLANET_API double lavaSoil(const TerrainModel& terrain, const Landform& form, const Climate& climate);
 PLANET_API Flora wildFlora(const TerrainModel& terrain, const Vec3d& unitDir, const TerrainSample& sample, double slopeDeg,
                            const Climate& climate, double flow, double fineM);
@@ -56,7 +59,8 @@ PLANET_API double riverShare(const TerrainModel& terrain, const Vec3d& unitDir, 
 PLANET_API double standDrawAt(const TerrainModel& terrain, const Vec3d& unitDir);
 // How much more or less a wood hides here than one of full-grown trees; from afar, where a stand is less than a texel, their mean.
 PLANET_API double standCoverAt(const TerrainModel& terrain, const Vec3d& unitDir, double warmC, double moisture, double fineM);
-PLANET_API double canopyToneAt(const TerrainModel& terrain, const Vec3d& unitDir, double heightM);
+PLANET_API double standRoof(const TerrainModel& terrain, const Vec3d& unitDir, double warmC, double moisture, double cover);
+PLANET_API double canopyToneAt(const TerrainModel& terrain, const Vec3d& unitDir, double heightM, double fineM = 0.0);
 PLANET_API Vec3d canopyColour(double tone, double stand);
 // How much of what one sees is crowns, over a wood of this cover (0..1): the trees really planted, 52 a hectare where it is closed, each
 // hiding some 90 square metres from above with its shadow, and more the flatter one looks (aslant: metres across for each metre down).
@@ -64,6 +68,9 @@ PLANET_API Vec3d canopyColour(double tone, double stand);
 PLANET_API double woodRoof(double cover, double aslant);
 // How far the wood of a place is one of needles, 0..1: by its warmth, and in patches of 300 to 900 m, so that kinds stand together. The planting asks
 // the same as the colour seen from afar.
+// What the lie of the land does to its woods (NatureParams::woodCountry; nought without): how much of them stands open, 0..1, and by how much conifers prevail, -1..1.
+struct WoodCountry { double open = 0.0, needles = 0.0; };
+PLANET_API WoodCountry woodCountryAt(const TerrainModel& terrain, const Vec3d& unitDir, double fineM = 0.0);
 PLANET_API double needleShare(const TerrainModel& terrain, const Vec3d& unitDir, double warmC, double fineM = 0.0);
 // The floor under trees: fern, bilberry and moss over most of the ground's own colour. beds: -.5 .. .5, where they stand thinner or thicker.
 PLANET_API Vec3d woodFloor(const Vec3d& ground, double trees, double beds);

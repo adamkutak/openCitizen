@@ -31,11 +31,12 @@ const MeadowPlantHabit& habitOf(MeadowPlant plant) {
 
 MeadowGround meadowGroundAt(const TerrainModel& terrain, const Vec3d& dir) {
     MeadowGround g;
-    if (!terrain.nature() || terrain.wildAt(dir) < 1.0) { return g; }
+    if (!terrain.nature() || terrain.lifeAt(dir) < 1.0) { return g; }
     const TerrainSample s = terrain.sampleAt(dir, 0.0);
     if (s.underWater() || heightAboveWaterM(s) < 0.25) { return g; }
     const double slope = terrain.slopeDegAt(dir, 6.0);
-    const NatureSample land = terrain.natureAt(dir, 0.0);
+    NatureSample land = terrain.natureAt(dir, 0.0);
+    land.flow = terrain.flowAt(dir, s);
     const Landform form = terrain.landformAt(dir, 2.0);
     const Climate air = terrain.climateAt(dir, s.heightM);
     g.open = (1.0 - smoothstep(26.0, 40.0, slope)) * (1.0 - std::max(form.lava * lerpd(0.5, 1.0, form.fresh) * (1.0 - lavaSoil(terrain, form, air)), 0.8 * form.cinders)) * (1.0 - smoothstep(0.05, 0.40, form.pan));
@@ -44,7 +45,11 @@ MeadowGround meadowGroundAt(const TerrainModel& terrain, const Vec3d& dir) {
     g.mound = smoothstep(0.05, 0.40, form.mound);
     g.open *= (1.0 - 0.75 * form.cut) * (1.0 - 0.55 * form.scar); // (stones and silt between a stream's banks, bare soil where turf has torn)
     if (terrain.params().terrainKind == EPlanetTerrainKind::Desert) {
-        g.open *= 1.0 - smoothstep(1.0, 5.0, land.sandM);
+        g.open *= terrain.duneRoomAt(dir, land.sandM, slope);
+        if (g.open <= 0.0) { return g; }
+        if (terrain.nature()->duneLife > 0.0) { // (what lives in sand sits on the heap that it has caught)
+            g.mound = std::max(g.mound, smoothstep(1.0, 5.0, land.sandM) * smoothstep(0.06, 0.30, gradientNoise3(dir * (terrain.radiusM() / 6.5), terrain.params().seed + 9880u)));
+        }
         g.dry = 1.0;
         g.run = std::max({smoothstep(0.30, 0.58, land.flow), form.wash, 0.55 * form.swale, 0.9 * form.brook});
         g.hollow = saturate(-1.5 * form.rise) * 0.6;

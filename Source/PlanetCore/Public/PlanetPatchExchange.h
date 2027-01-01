@@ -39,9 +39,22 @@ struct TerrainPlan {
     std::vector<PatchExchange> exchanges;
     std::size_t coverEnd = 0;
 };
+// coarseness: how large a tile looks from the eye (its edge over its distance). Given, no exchange goes more than two levels finer and whatever
+// looks coarsest gives way first, so that neighbours never stand far apart: a tile that went over to ones 16 times finer beside one that had not
+// showed its edge as a wall. Costs one tile more in sixteen.
+using TileCoarseness = std::function<double(const NodeId&)>;
+// ahead: tiles that are only passed through on the way to a place that is needed soon. Of these only what lies toward the place goes two levels finer, the rest one: seven tiles
+// a step where a full one makes sixteen. (With coarseness only.)
+using TileAhead = std::function<bool(const NodeId&)>;
+// levels: how many levels finer one exchange goes (with coarseness). One is best for an eye that moves on: a tile gives way as soon as its four quarters are made, where it used to wait for sixteen.
+// most: more tiles than that standing, and the three merges that take most of them away come before every refinement; behind a ship they came last, which was never. 0: never.
+// seen: missing land that the picture shows. It comes first; then every step from a tile of at least `urgent` coarseness; then the land that is missing behind the eye and beyond the horizon. Empty: all missing land first.
+// bySize: the missing land in the picture comes as large as it looks, and not the nearest first (for an eye high above its nearest tiles).
+struct TileSteps { int levels = 2; std::size_t most = 0; TileAhead seen = {}; double urgent = 8.; bool bySize = false; };
 PLANET_API TerrainPlan planTerrainStream(const std::vector<uint64_t>& visible,
                                          const std::vector<NodeId>& nearestFirst, int horizonLevel,
-                                         std::size_t nearCount = 9, int standsFor = kMaxQuadtreeLevel);
+                                         std::size_t nearCount = 9, int standsFor = kMaxQuadtreeLevel, std::size_t stepped = 9,
+                                         const TileCoarseness& coarseness = {}, const TileAhead& ahead = {}, const TileSteps& steps = {});
 
 // An exchange consumes a single frame's budget atomically. A large ready
 // exchange at the head of the queue must be able to run by itself.
@@ -83,5 +96,22 @@ PLANET_API Vec3d projectTerrainEye(const Vec3d& cameraM, const Vec3d& velocityMp
 // height: the ground (or water) in a direction, in metres.
 PLANET_API bool foreseenLanding(const Vec3d& cameraM, const Vec3d& velocityMps, double clearanceM, double radiusM,
                                 const std::function<double(const Vec3d&)>& height, ArrivalView& out);
+
+// Land is wanted and none arrives: true once in every so many seconds of that. The clock runs only while something is wanted, so that a first
+// tile after a quiet minute is not taken for one that has kept us waiting. landed: how many have ever arrived.
+struct LandWatch {
+    int64_t landed = -1;
+    double since = 0.0;
+    bool wanted = false;
+    bool late(bool wants, int64_t arrived, double now, double patienceS = 3.0) {
+        const bool begins = wants && !wanted;
+        wanted = wants;
+        if (!wants) return false;
+        if (begins || arrived != landed) { landed = arrived; since = now; return false; }
+        if (now - since <= patienceS) return false;
+        since = now;
+        return true;
+    }
+};
 
 } // namespace planet

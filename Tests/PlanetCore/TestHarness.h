@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <random>
+#include <string>
 #include <vector>
 
 #include "PlanetTypes.h"
@@ -16,6 +18,12 @@ struct TestCase {
 std::vector<TestCase>& testRegistry();
 extern int gTestFailures;
 extern int gTestChecks;
+
+// A file name of this run alone: the parts run side by side in one folder, and one deleted the map that another was just reading.
+inline std::string ownFile(const char* name) {
+    static const unsigned lot = std::random_device{}();
+    return "Intermediate/Standalone/" + std::string(name) + "_" + std::to_string(lot) + ".pnat";
+}
 
 struct TestRegistrar {
     TestRegistrar(const char* name, void (*fn)()) { testRegistry().push_back(TestCase{name, fn}); }

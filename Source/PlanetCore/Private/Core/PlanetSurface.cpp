@@ -6,6 +6,7 @@
 #include "PlanetChunkMesh.h"
 #include "PlanetCubeSphere.h"
 #include "PlanetNoise.h"
+#include "PlanetStands.h"
 #include "PlanetPreview.h"
 #include "PlanetScatter.h"
 
@@ -89,6 +90,8 @@ struct Look { // what the ground at one place is made of
     Climate climate;
     Landform form;
     double slope, rain, warmC, cover, rubble, fold;
+    double litter = 0.0;        // how far what fell from trees covers the soil
+    double seenSlope = 0.0;     // as the asked fineness draws it, before a range's hidden steepness is added
     double share;               // 0: the older, built country, whose rock and sand are given by its own rules .. 1
     double builtRock, builtSand;
     double sandNear;            // metres of sand lying about within some kilometres
@@ -110,12 +113,13 @@ struct Pile {
 
 // Lava is black when it is young and browner with age, cinders black or rust-red; where it rains moss takes it first of all.
 // (soil: where plants root in it, lavaSoil: what grows there is laid before and only stands clear; over: moss covers all but the humps, as it does within a few centuries in a wet cool land.)
-void volcanic(Pile& c, const Landform& f, const Look& w, double wet, double soil = 0.0, double over = 0.0) {
+void volcanic(Pile& c, const Landform& f, const Look& w, double wet, double soil = 0.0, double over = 0.0, double aged = 0.0) {
     if (f.lava <= 0.0 && f.cone <= 0.0) { return; }
-    const Vec3d flow = mix(Vec3d(0.092, 0.066, 0.050), Vec3d(0.027, 0.025, 0.025), f.fresh) * (1.0 + 0.55 * w.fold);
+    const double young = lerpd(f.fresh, f.hue, aged);
+    const Vec3d flow = mix(mix(Vec3d(0.092, 0.066, 0.050), Vec3d(0.090, 0.072, 0.050), aged), mix(Vec3d(0.027, 0.025, 0.025), Vec3d(0.047, 0.037, 0.026), aged), young) * (1.0 + 0.55 * w.fold);
     // (In a desert wind and sun brown it, and sand blows in from its edges and lies in its low places: no pool of ink.)
     const double dry = 1.0 - smoothstep(0.0, 0.15, wet), blown = dry * saturate(0.30 + 0.9 * w.fold + 1.1 * (1.0 - smoothstep(0.55, 1.0, f.lava)));
-    c.lay(mix(flow, Vec3d(0.105, 0.068, 0.047) * (1.0 + 0.45 * w.fold), 0.60 * dry), f.lava * lerpd(0.42, 0.97, f.fresh) * w.share * (1.0 - 0.72 * blown) * (1.0 - 0.92 * soil), Pile::Rock);
+    c.lay(mix(flow, Vec3d(0.105, 0.068, 0.047) * (1.0 + 0.45 * w.fold), 0.60 * dry), f.lava * lerpd(0.42, 0.97, young) * w.share * (1.0 - 0.72 * blown) * (1.0 - 0.92 * soil), Pile::Rock);
     c.lay(mix(Vec3d(0.105, 0.042, 0.026), Vec3d(0.040, 0.034, 0.033), saturate(0.5 + 2.2 * (f.fresh - 0.5))) * (1.0 + 0.4 * w.fold), 0.92 * lerpd(0.45 * f.cone, f.cone, f.cone > 0.0 ? f.cinders / f.cone : 0.0) * w.share, Pile::Stones);
     const double bald = wet * std::max(f.lava, 0.7 * f.cone) * (1.0 - 0.55 * f.fresh) * smoothstep(-0.25, 0.10, w.fold) * (1.0 - smoothstep(0.45, 0.8, w.slope));
     const double thick = wet * f.lava * (1.0 - soil) * smoothstep(0.10, 0.42, f.pocket + 0.22 * w.fold) * (1.0 - smoothstep(0.8, 1.3, w.slope));
@@ -176,7 +180,8 @@ Pile desertColour(const TerrainModel& t, const NatureParams& p, const Vec3d& dir
                 const double dark = smoothstep(-0.10, 0.22, gradientNoise3(dir * (r / 760.0), p.seed + 26597u) + 0.5 * gradientNoise3(dir * (r / 210.0), p.seed + 26598u));
                 floorHue = mix(floorHue, times(floorHue, Vec3d(0.74, 0.70, 0.68)), 0.75 * dark * single) * (1.0 + 0.45 * w.fold);
                 floorHue = mix(floorHue, sandHue, 0.16 + 0.44 * single * (1.0 - smoothstep(0.55, 1.0, lie.bare + 0.35 * w.fold)));
-                floorHue = mix(floorHue, Vec3d(0.440, 0.388, 0.308), 0.70 * pans * single * smoothstep(0.7, 1.0, lie.bare));
+                floorHue = mix(floorHue, Vec3d(0.440, 0.388, 0.308), 0.70 * pans * single * smoothstep(0.7, 1.0, lie.bare) * (1.0 - p.levelPans * smoothstep(0.025, 0.07, length(n.uphill))));
+                bareFloor *= 1.0 - 0.85 * p.levelPans * smoothstep(0.05, 0.13, length(n.uphill)); // (no water stood there and the wind lays its sand up against it)
             }
         }
         // Its edge is no line: tongues and streaks along the wind, and stones showing through where it is a hand deep.
@@ -187,7 +192,7 @@ Pile desertColour(const TerrainModel& t, const NatureParams& p, const Vec3d& dir
         sand = lerpd(sand, lies, lie.thin * (1.0 - smoothstep(60.0, 300.0, fineM)));
         sand = std::max(sand, (1.0 - lie.thin) * smoothstep(20.0, 30.0, n.sandM) * (lie.levelM > 0.0 ? 1.0 : 0.0) * (1.0 - smoothstep(0.75, 0.95, w.slope)));
     } else if (p.flats > 0.0 && n.sandM > 0.3) { // (from afar the mean of them)
-        bareFloor = 0.42 * t.dunesLieAt(dir, n.sandM, fineM).flats;
+        bareFloor = 0.42 * t.dunesLieAt(dir, n.sandM, fineM).flats * (1.0 - 0.85 * p.levelPans * smoothstep(0.05, 0.13, length(n.uphill)));
         floorHue = mix(floorHue, sandHue, 0.22);
     }
     const double shown = lerpd(w.builtSand, sand, w.share) * (1.0 - smoothstep(0.02, 0.4, static_cast<double>(s.stampWeight) * smoothstep(0.25, 0.6, bareSlope)));
@@ -315,21 +320,28 @@ Pile livingColour(const TerrainModel& t, const NatureParams& p, const Vec3d& dir
         if (w.form.cut > 0.0) { c.lay(mix(mix(rock, soil, 0.55), silt, 0.35), 0.72 * w.form.cut * w.share, Pile::Stones); }
         // Under trees lies what fell from them, with moss where it stays damp.
         const double moss = smoothstep(0.45, 0.75, damp) * smoothstep(-0.05, 0.22, w.fold) * (1.0 - hot);
-        c.lay(mix(mix(Vec3d(0.066, 0.046, 0.030), Vec3d(0.098, 0.066, 0.036), 1.0 - cold), Vec3d(0.046, 0.060, 0.019), 0.8 * moss), 0.86 * w.cover * w.share, Pile::Soil);
+        c.lay(mix(mix(Vec3d(0.066, 0.046, 0.030), Vec3d(0.098, 0.066, 0.036), 1.0 - cold), Vec3d(0.046, 0.060, 0.019), 0.8 * moss), 0.86 * w.litter * w.share, Pile::Soil);
     }
     // Rock where it is too steep for soil, sooner where it is dry, cold or scraped bare.
     // (Turf holds on a damp mountainside up to 35 or 40 degrees, and the rock comes through it on ribs and steps first; where it is dry 20 are enough.)
     const double holds = 0.34 + 0.52 * smoothstep(0.15, 0.75, w.rain) - 0.12 * cold;
-    const double bare = smoothstep(holds - 0.14, holds + 0.12, w.slope + lerpd(0.07, 0.17, smoothstep(0.15, 0.75, w.rain)) * w.fold + 0.10 * static_cast<double>(s.wearMask)) * (1.0 - 0.6 * w.cover);
+    const auto bareAt = [&](double slope) { return smoothstep(holds - 0.14, holds + 0.12, slope + lerpd(0.07, 0.17, smoothstep(0.15, 0.75, w.rain)) * w.fold + 0.10 * static_cast<double>(s.wearMask)); };
+    double bare = bareAt(w.slope) * (1.0 - 0.6 * w.cover), ledged = bare * (1.0 - smoothstep(0.90, 1.70, w.slope));
+    if (p.farShares > 0.0 && w.share > 0.0 && fineM > 15.0) {
+        double inside[4], rock4 = 0.0, green4 = 0.0; slopesInside(w.seenSlope, n.rugged, fineM, inside);
+        for (const double slope : inside) { const double one = bareAt(slope); rock4 += 0.25 * one; green4 += 0.25 * one * (1.0 - smoothstep(0.90, 1.70, slope)); }
+        // (Crowns stand on the gentler shares: what is wood is not bare.)
+        const double on = p.farShares * smoothstep(15.0, 70.0, fineM), clear = std::min(1.0, 1.0 - w.cover + 0.4 * w.cover * rock4);
+        bare = lerpd(bare, std::min(rock4, clear), on); ledged = lerpd(ledged, std::min(green4, clear), on);
+    }
     const Vec3d scree = mix(rock, Vec3d(0.19, 0.175, 0.155), 0.45) * 1.08;
     c.lay(scree, 0.55 * w.rubble * (1.0 - w.cover), Pile::Stones);
     c.lay(rock, lerpd(w.builtRock, bare, w.share), Pile::Rock);
     // Where it rains, heath and moss sit on every ledge up to where nothing holds; a dry or frozen cliff is bare stone. (From this the shader knows which.)
     if (p.greenLedges > 0.0 && w.share > 0.0) {
-        c.lay(Vec3d(0.082, 0.088, 0.038), 0.34 * p.greenLedges * bare * w.share * smoothstep(0.38, 0.62, w.rain) * smoothstep(-1.0, 4.0, w.warmC)
-              * (1.0 - smoothstep(0.90, 1.70, w.slope)) * smoothstep(-0.40, 0.15, w.fold), Pile::Plants);
+        c.lay(Vec3d(0.082, 0.088, 0.038), 0.34 * p.greenLedges * ledged * w.share * smoothstep(0.38, 0.62, w.rain) * smoothstep(-1.0, 4.0, w.warmC) * smoothstep(-0.40, 0.15, w.fold), Pile::Plants);
     }
-    volcanic(c, w.form, w, smoothstep(0.35, 0.6, w.rain) * smoothstep(-3.0, 2.0, w.warmC), lavaSoil(t, w.form, w.climate), p.lavaGrowth);
+    volcanic(c, w.form, w, smoothstep(0.35, 0.6, w.rain) * smoothstep(-3.0, 2.0, w.warmC), lavaSoil(t, w.form, w.climate), p.lavaGrowth, p.lavaTone);
     // High fells: moss, lichen and stones before the snow begins.
     const double fell = (1.0 - smoothstep(-2.0, 4.5, w.warmC)) * (1.0 - bare);
     // (On level ground they part: gravel swept bare on the backs, moss where the melt runs and lies.)
@@ -385,6 +397,15 @@ Pile livingColour(const TerrainModel& t, const NatureParams& p, const Vec3d& dir
     if (s.riverBar > 0.0 && s.riverDistanceM < 90.0) { // (pale sand and fine gravel, wide enough to be seen from the air)
         c.lay(Vec3d(0.33, 0.29, 0.22), 0.95 * s.riverBar * (1.0 - smoothstep(8.0, 24.0, fineM)) * (1.0 - smoothstep(0.75, 1.55, s.heightM - s.waterHeightM + 0.35 * w.fold)), Pile::Sand);
     }
+    // The low bank under a city's quay walls (-MeridianBank): silt with drifts of gravel, dark and wet up to a line that wanders, weed where the water comes and goes. (heightM is the height over the water there.)
+    if (s.bankShare > 0.0) {
+        const auto drift = [&](double wideM, uint32_t own) { return gradientNoise3(dir * (r / wideM), p.seed + own) * smoothstep(1.0, 2.5, wideM / std::max(fineM, 0.01)); };
+        const double broad = drift(23.0, 26571u), small = drift(4.5, 26572u), up = s.heightM + 0.45 * broad + 0.25 * small;
+        const double there = smoothstep(0.08, 0.42, s.bankShare + 0.22 * broad + 0.10 * small) * (1.0 - smoothstep(12.0, 40.0, fineM));
+        const double gravel = smoothstep(-0.05, 0.30, broad + 0.6 * small), soaked = 1.0 - smoothstep(0.55, 1.15, up);
+        c.lay(times(mix(Vec3d(0.205, 0.175, 0.130), Vec3d(0.250, 0.235, 0.205), gravel), Vec3d(1.0, 1.0, 1.0) * (1.0 - 0.48 * soaked)), 0.94 * there, gravel > 0.5 ? Pile::Stones : Pile::Sand);
+        c.lay(Vec3d(0.050, 0.056, 0.026), 0.55 * there * smoothstep(-0.25, 0.05, up) * (1.0 - smoothstep(0.25, 0.55, up)) * smoothstep(-0.2, 0.25, small + 0.5 * gravel), Pile::Stones);
+    }
     c.lay(Vec3d(0.46, 0.30, 0.15), smoothstep(0.4, 5.0, n.sandM) * w.share, Pile::Sand);
     // The green belt that a river waters. (The water itself: riverShare.)
     if (s.riverHalfM > 0.0 && fineM > 0.8 * s.riverHalfM && s.heightM > -0.3) { // (not on along the bed of the sea)
@@ -411,6 +432,12 @@ double plainsDamp(const Landform& form, double moisture) {
     return (0.15 * form.swale + 0.15 * form.rim + 0.07 * form.soil) * lerpd(0.45, 1.0, dryness(moisture));
 }
 } // namespace
+
+void slopesInside(double seen, double rugged, double fineM, double (&slope)[4]) {
+    static constexpr double part[4] = {0.72, 1.08, 1.35, 1.75}, whole[4] = {0.85, 1.65, 2.50, 4.15};
+    const double blind = smoothstep(std::log2(60.0), std::log2(1000.0), std::log2(std::max(fineM, 1.0)));
+    for (int k = 0; k < 4; ++k) { slope[k] = (1.0 - blind) * part[k] * seen + blind * whole[k] * rugged; }
+}
 
 double lavaSoil(const TerrainModel& terrain, const Landform& form, const Climate& climate) {
     const double grown = terrain.nature() ? terrain.nature()->lavaGrowth : 0.0;
@@ -481,8 +508,42 @@ double riverShare(const TerrainModel& terrain, const Vec3d& unitDir, const Terra
     return std::max(0.0, to - from) / wide * terrain.wildAt(unitDir) * smoothstep(-8.5, -6.5, terrain.temperatureAt(unitDir, s.heightM));
 }
 
+WoodCountry woodCountryAt(const TerrainModel& terrain, const Vec3d& unitDir, double fineM) {
+    WoodCountry c;
+    double on = terrain.nature() ? terrain.nature()->woodCountry * smoothstep(0.55, 1.0, terrain.wildAt(unitDir)) : 0.0; // (the settlements' own country stays as it is)
+    if (on <= 0.0) { return c; }
+    // (Two woods are approved as they stand, one seen from 4,500 m and one from inside: nothing changes round them.)
+    static const auto way = [](double lat, double lon) { lat *= kPi / 180.0; lon *= kPi / 180.0; return Vec3d(std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)); };
+    static const Vec3d kept[2] = {way(28.8968, 100.6139), way(7.21, -71.08)};
+    for (const Vec3d& one : kept) { on *= smoothstep(40000.0, 75000.0, std::acos(clampd(dot(one, unitDir), -1.0, 1.0)) * terrain.radiusM()); }
+    if (on <= 0.0) { return c; }
+    const NatureSample land = terrain.natureAt(unitDir, std::max(400.0, fineM));
+    // Where a place lies in its own relief: -1 on the floor of a valley, 1 on a crest, whatever the size of the hills. (Height alone made blots of the high country.)
+    const double about = std::max(5200.0, 3.0 * fineM), stands = (land.heightM - terrain.natureAt(unitDir, about).heightM) / (14.0 + 950.0 * land.rugged);
+    const double plain = 1.0 - smoothstep(0.012, 0.050, land.rugged), high = smoothstep(420.0, 760.0, land.heightM), low = smoothstep(0.10, 0.45, -stands);
+    // (Heath keeps to the line of the crest itself, a few hundred metres wide, and has gaps where the wood climbs over; on every broad back it lay like a brush stroke.)
+    const double line = (land.heightM - terrain.natureAt(unitDir, std::max(1700.0, 2.0 * fineM)).heightM) / (4.0 + 190.0 * land.rugged), r = terrain.radiusM();
+    const double gaps = gradientNoise3(unitDir * (r / 2100.0), terrain.params().seed + 26760u) + 0.6 * gradientNoise3(unitDir * (r / 760.0), terrain.params().seed + 26761u);
+    const double crest = smoothstep(0.35, 0.75, stands) * smoothstep(0.30, 0.75, line) * smoothstep(-0.12, 0.16, gaps);
+    // A river floods the plain beside it, the wider the more land it drains; between hills only the floor of its valley. Thin soil and wind keep the crests of high country low.
+    const double floods = std::max(plain * smoothstep(0.24, 0.36, land.flow), low * smoothstep(0.19, 0.29, land.flow) * (1.0 - smoothstep(0.14, 0.26, length(land.uphill))));
+    const double lime = 1.0 - smoothstep(0.40, 0.50, land.rock), sour = smoothstep(0.54, 0.66, land.rock);
+    // (Good soil over lime is grazed bare; sour, stony valleys keep most of their wood. All alike, the rivers lay over the country like lace.)
+    c.open = on * std::max({(0.95 - 0.50 * smoothstep(0.47, 0.60, land.rock)) * floods, 0.90 * crest * high, 0.22 * plain * lime});
+    // The side away from the sun keeps its snow and its damp: from afar the folds of the hills are dark there. (By the equator the sun stands over both, and the side of the hot afternoon is the dry one.)
+    const Vec3d pole(0.0, 0.0, unitDir.z >= 0.0 ? 1.0 : -1.0), east = normalized(Vec3d(-unitDir.y, unitDir.x, 1.0e-9)); const double far = smoothstep(0.10, 0.45, std::fabs(unitDir.z));
+    const double shade = clampd(-7.0 * dot(land.uphill, pole * far + east * (0.7 * (1.0 - far))), -1.0, 1.0);
+    c.needles = on * clampd(0.9 * sour + 0.5 * high + 0.8 * shade - 0.8 * lime - 0.7 * floods, -1.0, 1.0);
+    return c;
+}
+
 double needleShare(const TerrainModel& terrain, const Vec3d& unitDir, double warmC, double fineM) {
-    const double base = 1.0 - smoothstep(8.0, 19.0, warmC), r = terrain.radiusM(), seen = smoothstep(1.0, 2.5, 900.0 / std::max(fineM, 1.0));
+    double base = 1.0 - smoothstep(8.0, 19.0, warmC);
+    if (terrain.nature() && terrain.nature()->woodCountry > 0.0) {
+        // (In warm country too pines stand on sour rock and high backs, though fewer.)
+        const double by = woodCountryAt(terrain, unitDir, fineM).needles; base = clampd(base + (by > 0.0 ? by * lerpd(0.62, 0.50, smoothstep(19.0, 27.0, warmC)) : 0.5 * by), 0.0, 1.0);
+    }
+    const double r = terrain.radiusM(), seen = smoothstep(1.0, 2.5, 900.0 / std::max(fineM, 1.0));
     if (seen <= 0.0 || base <= 0.0 || base >= 1.0) { return base; }
     const uint32_t seed = terrain.params().seed + 26730u;
     const double n = 0.62 * gradientNoise3(unitDir * (r / 900.0), seed) + 0.38 * gradientNoise3(unitDir * (r / 330.0), seed + 1u) + 1.1 * (base - 0.5);
@@ -499,9 +560,20 @@ double standCoverAt(const TerrainModel& terrain, const Vec3d& unitDir, double wa
     return dry * of(2) + (1.0 - dry) * (needles * of(1) + (1.0 - needles) * of(0));
 }
 
-double canopyToneAt(const TerrainModel& terrain, const Vec3d& unitDir, double heightM) {
+// (Counted at 2514 places on 31 December: where it is dry or cold the trees planted for a full cover are junipers and stunted oaks, which hide a fifth of the ground, while the paint showed a closed
+// wood of round crowns there. 1 where wood closes as it does in damp and mild country. Near settlements the soil holds water for its woods, as in PlanetStands.)
+double standRoof(const TerrainModel& terrain, const Vec3d& unitDir, double warmC, double moisture, double cover) {
+    const NatureParams* p = terrain.nature();
+    if (!p || p->trueRoof <= 0.0) { return 1.0; }
+    if (p->townWoods > 0.0 && p->lifeToTowns > 0.0) { moisture = lerpd(moisture, std::max(moisture, 0.54), p->townWoods * (1.0 - terrain.wildAt(unitDir)) * smoothstep(0.15, 0.55, cover)); }
+    if (p->groves > 0.0 && moisture < 0.50) { moisture = lerpd(moisture, 0.50, smoothstep(0.0, 0.4, terrain.groveAt(unitDir))); }
+    return lerpd(1.0, (0.18 + 0.82 * smoothstep(0.26, 0.50, moisture)) * (0.30 + 0.70 * smoothstep(-1.5, 8.0, warmC)), p->trueRoof);
+}
+
+double canopyToneAt(const TerrainModel& terrain, const Vec3d& unitDir, double heightM, double fineM) {
     const Climate climate = terrain.climateAt(unitDir, heightM);
-    return canopyTone(needleShare(terrain, unitDir, climate.temperatureC), climate.temperatureC, climate.moisture);
+    // (Junipers are as dull a green as spruces.)
+    return canopyTone(needleShare(terrain, unitDir, climate.temperatureC, fineM), climate.temperatureC, climate.moisture) * smoothstep(0.15, 0.75, standRoof(terrain, unitDir, std::max(climate.temperatureC, 7.0), climate.moisture, 0.4));
 }
 
 Vec3d canopyColour(double tone, double stand) {
@@ -520,7 +592,8 @@ SurfaceColour surfaceColourAt(const TerrainModel& terrain, const Vec3d& unitDir,
     const NatureParams* p = terrain.nature();
     if (!p) { return out; }
     const bool desert = terrain.params().terrainKind == EPlanetTerrainKind::Desert;
-    out.share = terrain.wildAt(unitDir);
+    const double wild = terrain.wildAt(unitDir);
+    out.share = p->lifeToTowns > 0.0 && wild < 1.0 ? terrain.lifeAt(unitDir) : wild;
     NatureSample n = terrain.natureAt(unitDir, fineM);
     const Climate climate = terrain.climateAt(unitDir, sample.heightM);
     const double r = p->radiusM;
@@ -528,13 +601,14 @@ SurfaceColour surfaceColourAt(const TerrainModel& terrain, const Vec3d& unitDir,
     w.share = out.share;
     w.builtRock = w.builtSand = 0.0;
     w.sandNear = desert ? terrain.natureAt(unitDir, std::max(fineM, 14000.0)).sandM : 0.0;
-    if (out.share < 1.0) {
-        const GroundMix built = groundMixAt(terrain, unitDir, sample, slopeDeg);
+    if (wild < 1.0) {
+        // (As coarsely as it is seen: asked as finely as underfoot, a tile of 160 km beside a settlement took over a second for its colour. Near ones keep the exact answer.)
+        const GroundMix built = groundMixAt(terrain, unitDir, sample, slopeDeg, fineM > 100.0 ? fineM : 0.0);
         const double clear = std::max(1.0 - built.snow, 0.05);
         w.builtRock = saturate(built.rock / clear);
         w.builtSand = desert ? saturate(built.sand / clear) * smoothstep(0.25, 0.55, terrain.duneProvinceAt(unitDir)) : saturate(built.sand / clear);
-        n.flow = lerpd(static_cast<double>(sample.flowMask), n.flow, out.share);
-        n.rugged *= out.share;
+        n.flow = lerpd(static_cast<double>(sample.flowMask), n.flow, wild);
+        n.rugged *= wild;
     }
     w.shore = 0.0;
     if (!desert && sample.heightM < 9.0) {
@@ -551,11 +625,12 @@ SurfaceColour surfaceColourAt(const TerrainModel& terrain, const Vec3d& unitDir,
         }
     }
     w.slope = std::tan(std::min(slopeDeg, 80.0) * kPi / 180.0);
+    w.seenSlope = w.slope;
     // Seen from far off a range is flat, but what lies on it is still what lies on steep ground.
     w.slope = std::max(w.slope, 1.15 * n.rugged * smoothstep(250.0, 1500.0, fineM));
     w.slopeDeg = slopeDeg;
     w.climate = climate;
-    if (w.share > 0.0) { w.form = terrain.landformAt(unitDir, fineM); n.sandM *= 1.0 - w.form.aside; n.hard = std::max(n.hard, w.form.canyon); n.alluvium = std::max(n.alluvium, w.form.floor); }
+    if (w.share > 0.0) { w.form = terrain.landformAt(unitDir, fineM); n.sandM *= 1.0 - w.form.aside; n.hard = std::max({n.hard, w.form.canyon, w.form.mesa}); n.alluvium = std::max(n.alluvium, w.form.floor); }
     w.rain = climate.moisture;
     w.warmC = climate.temperatureC;
     w.rubble = static_cast<double>(sample.talusMask);
@@ -570,6 +645,21 @@ SurfaceColour surfaceColourAt(const TerrainModel& terrain, const Vec3d& unitDir,
     }
     w.fold = clampd(fold, -0.5, 0.5);
     w.cover = desert ? 0.0 : out.share >= 1.0 ? wildWoods(terrain, unitDir, sample, slopeDeg, climate, fineM) : forestCoverAt(terrain, unitDir, sample, slopeDeg);
+    w.litter = w.cover;
+    double near = 0.0, roof = 0.0;
+    if (!desert && p->trueWoods > 0.0 && w.cover > 0.0 && out.share > 0.0) {
+        // (Counted round four views on 31 December: the paint hid 57 to 70 % of the ground and the trees that took its place 48 to 58 %, and up to a third of the glades was painted as wood. From
+        // some three kilometres on it goes over, over two sizes of tile, into the far wood as it was approved.)
+        near = p->trueWoods * out.share * (1.0 - smoothstep(24.0, 60.0, fineM));
+        if (near > 0.0) {
+            double moisture = w.rain; // (as PlanetStands reads it: near settlements and in groves the soil holds water)
+            if (p->townWoods > 0.0 && p->lifeToTowns > 0.0) { moisture = lerpd(moisture, std::max(moisture, 0.54), p->townWoods * (1.0 - wild) * smoothstep(0.15, 0.55, w.cover)); }
+            if (p->groves > 0.0 && moisture < 0.50) { moisture = lerpd(moisture, 0.50, smoothstep(0.0, 0.4, terrain.groveAt(unitDir))); }
+            roof = plantedRoofAt(terrain, unitDir, w.cover, w.warmC, moisture, slopeDeg, sample.bankM(), needleShare(terrain, unitDir, w.warmC, fineM), fineM);
+            // (Needles and leaves lie under trees. Laid by the cover alone they stayed in every glade when the paint left it, and slopes went red-brown.)
+            w.litter = lerpd(w.cover, w.cover * smoothstep(0.18, 0.60, roof), near);
+        }
+    }
     const Pile pile = desert ? desertColour(terrain, *p, unitDir, sample, n, w, fineM) : livingColour(terrain, *p, unitDir, sample, n, w, fineM);
     const auto real = [](const Vec3d& c) { return Vec3d(clampd(c.x, 0.004, 0.85), clampd(c.y, 0.004, 0.85), clampd(c.z, 0.004, 0.85)); };
     out.ground = real(pile.c);
@@ -578,7 +668,17 @@ SurfaceColour surfaceColourAt(const TerrainModel& terrain, const Vec3d& unitDir,
     out.sand = pile.part[Pile::Sand];
     out.plants = pile.part[Pile::Plants];
     out.canopy = std::min(1.0, w.cover * (desert || w.cover <= 0.0 ? 1.0 : lerpd(1.0, standCoverAt(terrain, unitDir, w.warmC, w.rain, fineM), out.share))) * (1.0 - out.rock) * (1.0 - out.sand);
-    out.tone = canopyTone(needleShare(terrain, unitDir, w.warmC, fineM), w.warmC, w.rain);
+    if (!desert && p->farShares > 0.0 && w.cover > 0.0) { // (rock and wood share the texel out between them; the product above took the same ground from the wood twice)
+        const double stand = std::min(1.0, w.cover * lerpd(1.0, standCoverAt(terrain, unitDir, w.warmC, w.rain, fineM), out.share)), both = 0.5 * stand * (1.0 - out.rock) + 0.5 * std::min(stand, 1.0 - out.rock);
+        out.canopy = lerpd(out.canopy, both * (1.0 - out.sand), p->farShares * smoothstep(15.0, 70.0, fineM) * out.share);
+    }
+    out.tone = canopyTone(needleShare(terrain, unitDir, w.warmC, fineM), w.warmC, w.rain) * (desert ? 1.0 : smoothstep(0.15, 0.75, standRoof(terrain, unitDir, std::max(w.warmC, 7.0), w.rain, 0.4)));
+    if (!desert && p->trueRoof > 0.0) {
+        // (Young needle woods are poles and small cones, half as wide as the old ones. In leaf woods the painted crowns already have the age of the trees, and those pictures are approved.)
+        const double needles = 1.0 - smoothstep(0.15, 0.40, out.tone), young = needles > 0.0 ? lerpd(0.5 + 0.5 * smoothstep(0.0, 0.5, standAgeAt(terrain, unitDir)), 0.85, smoothstep(150.0, 400.0, fineM)) : 1.0;
+        out.canopy *= lerpd(1.0, standRoof(terrain, unitDir, w.warmC, w.rain, w.cover) * lerpd(1.0, young, needles * p->trueRoof), out.share);
+    }
+    if (near > 0.0) { out.canopy = lerpd(out.canopy, 0.90 * std::min(1.0, roof / 0.66) * (1.0 - out.rock) * (1.0 - out.sand), near); }
     out.albedo = mix(woodFloor(out.ground, 1.6 * out.canopy, w.fold), canopyColour(out.tone, 0.5 + 1.1 * w.fold), woodRoof(out.canopy, 1.0));
     return out;
 }
@@ -603,7 +703,7 @@ void buildChunkCountry(const TerrainModel& terrain, const NodeId& node, int size
             if (known && (x == 0 || y == 0 || x > size || y > size)) { continue; }
             dirs[i] = faceUvToDirection(node.face, box.u0 + stepUv * (x - 1), box.v0 + stepUv * (y - 1));
             if (known) { samples[i] = known->ground[static_cast<size_t>(finer(y - 1)) * known->size + finer(x - 1)]; continue; }
-            samples[i] = terrain.sampleAt(dirs[i], 1.2 * stepM);
+            samples[i] = terrain.sampleDrawn(dirs[i], 1.2 * stepM);
             points[i] = dirs[i] * (terrain.radiusM() + samples[i].heightM);
         }
     }

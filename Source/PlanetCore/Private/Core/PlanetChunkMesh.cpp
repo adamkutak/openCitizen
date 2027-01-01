@@ -37,7 +37,7 @@ Vec3d surfaceNormalAt(const TerrainModel& terrain, const Vec3d& unitDir, double 
     const Vec3d d1m = normalized(unitDir - t1 * angle);
     const Vec3d d2p = normalized(unitDir + t2 * angle);
     const Vec3d d2m = normalized(unitDir - t2 * angle);
-    const double h[4] = {terrain.heightAt(d1p, minWavelength), terrain.heightAt(d1m, minWavelength), terrain.heightAt(d2p, minWavelength), terrain.heightAt(d2m, minWavelength)};
+    const double h[4] = {terrain.heightDrawn(d1p, minWavelength), terrain.heightDrawn(d1m, minWavelength), terrain.heightDrawn(d2p, minWavelength), terrain.heightDrawn(d2m, minWavelength)};
     if (around) { std::copy(h, h + 4, around); }
     const Vec3d p1p = d1p * (radius + h[0]), p1m = d1m * (radius + h[1]), p2p = d2p * (radius + h[2]), p2m = d2m * (radius + h[3]);
     return normalized(cross(p1p - p1m, p2p - p2m));
@@ -49,27 +49,40 @@ Vec3d surfaceNormalAt(const TerrainModel& terrain, const Vec3d& unitDir, double 
 void appendApronStrip(const TerrainModel& terrain, const std::vector<uint32_t>& edge, std::vector<Vec3d>& radialDirs,
                       int stride, double outM, double cellSizeM, double minWavelength, double recessM,
                       ChunkMesh& mesh,
-                      std::vector<uint32_t>& outLower) {
+                      std::vector<uint32_t>& outLower, const std::vector<uint8_t>* corners = nullptr, bool atWalls = false) { // (corners: with pieces of unlike length, which points the ground is asked at)
     const double radius = terrain.radiusM();
     const double apronDown = cellSizeM * kApronDownCells + recessM;
     const double coarseWave = minWavelength * 2.0;
     const uint32_t firstSkirt = static_cast<uint32_t>(mesh.positions.size());
     outLower.clear();
-    for (size_t i = 0; i < edge.size(); i += static_cast<size_t>(stride)) {
-        const uint32_t top = edge[i];
-        const Vec3d at = toDouble(mesh.positions[top]);
-        const Vec3d up = radialDirs[top];
-        Vec3d out = at - up * dot(at, up);
+    // Between two points on either side of a cliff the apron ran straight from the one's foot to the other's, ten metres in front of the wall, and stood there as a black spike as high as the
+    // cliff (seen at 1.4 km, 29 December). Along a border that lies in the land whole, each point therefore hangs as low as the lower of its two neighbours, and reaches out the less the higher the wall is:
+    // both tiles have the wall's own points there, and nothing has to be covered.
+    std::vector<double> floors, reach;
+    const auto next = [&](size_t i) { i += corners ? 1 : static_cast<size_t>(stride); while (corners && i < edge.size() && !(*corners)[i]) { ++i; } return i; };
+    const auto outward = [&](uint32_t top, double share) {
+        const Vec3d at = toDouble(mesh.positions[top]), up = radialDirs[top];
+        const Vec3d out = at - up * dot(at, up);
         const double far = length(out);
-        out = far > 1.0e-6 ? out * (1.0 / far) : Vec3d{0.0, 0.0, 0.0};
-        const Vec3d worldTop = mesh.origin + at;
-        const Vec3d midDir = normalized(worldTop + out * (outM * 0.5));
-        const Vec3d outDir = normalized(worldTop + out * outM);
-        const double borderH = static_cast<double>(mesh.heights[top]);
-        const double midH = terrain.heightAt(midDir, coarseWave);
-        const double neighbourH = terrain.heightAt(outDir, coarseWave);
-        const double floorH = std::min(borderH, std::min(midH, neighbourH));
-        const double apronH = floorH - apronDown;
+        return normalized(mesh.origin + at + (far > 1.0e-6 ? out * (1.0 / far) : Vec3d{0.0, 0.0, 0.0}) * (outM * share));
+    };
+    for (size_t i = 0, last = 0; i < edge.size(); last = i, i = next(i)) {
+        const auto wall = [&](size_t a, size_t b) { return std::fabs(static_cast<double>(mesh.heights[edge[a]]) - static_cast<double>(mesh.heights[edge[b]])); };
+        const size_t after = next(i);
+        const double high = atWalls ? std::max(wall(i, last), after < edge.size() ? wall(i, after) : 0.0) : 0.0;
+        reach.push_back(std::clamp(cellSizeM / std::max(high, 0.001), 0.04, 1.0));
+        floors.push_back(std::min(static_cast<double>(mesh.heights[edge[i]]), std::min(terrain.heightDrawn(outward(edge[i], 0.5 * reach.back()), coarseWave), terrain.heightDrawn(outward(edge[i], reach.back()), coarseWave))));
+    }
+    if (atWalls) {
+        const std::vector<double> own(floors);
+        for (size_t k = 0; k < own.size(); ++k) { floors[k] = std::min(own[k], std::min(own[k > 0 ? k - 1 : 0], own[std::min(k + 1, own.size() - 1)])); }
+    }
+    size_t corner = 0;
+    for (size_t i = 0, last = 0; i < edge.size(); last = i, i = next(i)) {
+        if (corners) { stride = std::max(1, static_cast<int>(i - last)); }
+        const uint32_t top = edge[i];
+        const Vec3d outDir = outward(top, reach[corner]);
+        const double apronH = floors[corner++] - apronDown;
         const Vec3d lowered = outDir * (radius + apronH) - mesh.origin;
         // (It lies below the neighbour's ground. In the open country the edge's own light is near enough.)
         const Vec3d outNormal = terrain.nature() ? toDouble(mesh.normals[top]) : surfaceNormalAt(terrain, outDir, cellSizeM * 2.0, coarseWave);
@@ -164,7 +177,7 @@ double tooSteep(double rise, double cellM) { return smoothstep(0.42, 0.85, rise 
 double meanHeight(const TerrainModel& terrain, const Vec3d& dir, const Vec3d& alongU, const Vec3d& alongV, double height, double wave) {
     static constexpr double kAt[8][2] = {{0.125, 0.375}, {-0.375, 0.125}, {-0.125, -0.375}, {0.375, -0.125}, {0.44, 0.44}, {-0.44, 0.44}, {-0.44, -0.44}, {0.44, -0.44}};
     double sum = height;
-    for (const auto& at : kAt) { sum += terrain.heightAt(normalized(dir + alongU * at[0] + alongV * at[1]), wave); }
+    for (const auto& at : kAt) { sum += terrain.heightDrawn(normalized(dir + alongU * at[0] + alongV * at[1]), wave); }
     return sum / 9.0;
 }
 
@@ -176,7 +189,7 @@ public:
         : terrain_(terrain), node_(node), area_(nodeBounds(node)), side_(2 * cells + 1), wave_(wave) {}
     double at(int x, int y) { // (in half cells)
         double& h = at0(x, y);
-        if (std::isnan(h)) { h = terrain_.heightAt(faceUvToDirection(node_.face, area_.u0 + area_.size * x / (side_ - 1), area_.v0 + area_.size * y / (side_ - 1)), wave_); }
+        if (std::isnan(h)) { h = terrain_.heightDrawn(faceUvToDirection(node_.face, area_.u0 + area_.size * x / (side_ - 1), area_.v0 + area_.size * y / (side_ - 1)), wave_); }
         return h;
     }
     void put(int x, int y, double h) { at0(x, y) = h; }
@@ -225,16 +238,52 @@ double chunkMinWavelengthM(const NodeId& node, double radiusM, int resolution) {
     return 2.0 * nodeEdgeLengthM(node, radiusM) / static_cast<double>(resolution);
 }
 
+bool clearOfTowns(const TerrainModel& terrain, const NodeId& node) {
+    const double width = nodeEdgeLengthM(node, terrain.radiusM());
+    for (const TerrainModel::Site& site : terrain.sites()) {
+        if (terrain.radiusM() * std::acos(std::clamp(dot(site.dir, nodeCenterDirection(node)), -1.0, 1.0)) < site.radiusM + site.blendM + site.terraceMaxReachM + 0.75 * width) { return false; }
+    }
+    return true;
+}
+
+namespace {
+// The older land kept round settlements, seen from afar. The cures of the open country's ridges do not reach it: a mountain 5 km off was drawn up to 22 m lower
+// than the one its trees were planted on. (Nothing here changes the land one walks on, nor a tile that a settlement's own ground reaches.)
+bool olderFarLand(const TerrainModel& terrain, const NodeId& node) {
+    const double width = nodeEdgeLengthM(node, terrain.radiusM());
+    return terrain.nature() && terrain.nature()->midGrid > 0.0 && width > 330.0 && width < 7000.0 && terrain.wildAt(nodeCenterDirection(node)) < 1.0 && clearOfTowns(terrain, node);
+}
+} // namespace
+
+double shownWavelengthM(const TerrainModel& terrain, const NodeId& node, int resolution) {
+    return chunkMinWavelengthM(node, terrain.radiusM(), resolution) * (olderFarLand(terrain, node) ? 0.5 : 1.0);
+}
+
+double drawnLandM(const TerrainModel& terrain, const NodeId& tile, const ChunkMeshParams& plan, const Vec3d& unitDir) {
+    const NodeBounds area = nodeBounds(tile);
+    const FaceUv uv = directionToFaceUv(unitDir);
+    const int n = plan.resolution;
+    const double coarse = shownWavelengthM(terrain, tile, plan.strataEdge > 0 ? plan.strataEdge : n), cell = nodeEdgeLengthM(tile, terrain.radiusM()) / n;
+    const double x = clampd((uv.u - area.u0) / area.size, 0.0, 1.0) * n, y = clampd((uv.v - area.v0) / area.size, 0.0, 1.0) * n;
+    const int i = std::min(n - 1, static_cast<int>(x)), j = std::min(n - 1, static_cast<int>(y));
+    const auto high = [&](int a, int b) {
+        const bool middle = plan.strataEdge > 0 && a > 0 && b > 0 && a < n && b < n;
+        return terrain.heightDrawn(faceUvToDirection(tile.face, area.u0 + area.size * a / n, area.v0 + area.size * b / n), middle ? cell : coarse); };
+    return lerpd(lerpd(high(i, j), high(i + 1, j), x - i), lerpd(high(i, j + 1), high(i + 1, j + 1), x - i), y - j);
+}
+
 int landscapeResolution(const TerrainModel& terrain, const NodeId& node) {
     const int base = ChunkMeshParams{}.resolution;
     const double width = nodeEdgeLengthM(node, terrain.radiusM());
     // Keep the collision grid close to the pilot and avoid spending
     // geometry on spherical curvature at orbital scales.
-    if (width < 2250. || width > 52000. || (!terrain.params().living && !terrain.nature())) return base;
+    const bool finer = width >= 1100. && width < 2250. && terrain.nature() && terrain.nature()->midGrid > 0.0 && terrain.wildAt(nodeCenterDirection(node)) >= 1.0;
+    const bool older = !finer && width >= 1100. && width < 4500. && olderFarLand(terrain, node);
+    if ((width < 2250. && !finer && !older) || width > 52000. || (!terrain.params().living && !terrain.nature())) return base;
     const NodeBounds bounds = nodeBounds(node);
     // The open country has one fineness for all of a size: where a plain with 32 pieces to a border met a mountain with 64, the border
     // of each showed another ridge, and a step of 30 to 170 m stood between them. (Only the open sea keeps to the few.)
-    if (terrain.nature() && terrain.wildAt(nodeCenterDirection(node)) >= 1.0) {
+    if (older || (terrain.nature() && terrain.wildAt(nodeCenterDirection(node)) >= 1.0)) {
         for (int k = 0; k < 9; ++k) {
             if (!terrain.sampleAt(faceUvToDirection(node.face, bounds.u0 + 0.5 * (k % 3) * bounds.size, bounds.v0 + 0.5 * (k / 3) * bounds.size), 2. * width / base).underWater()) { return 2 * base; }
         }
@@ -272,7 +321,8 @@ ChunkMeshParams strataLandscape(const TerrainModel& terrain, const NodeId& node)
 
     // Open country: the drawn face must lie close to the rocks set in it, and towers and walls a kilometre off need
     // cells of a few metres, or they are drawn as pointed hats. Eight probes a side find a tower a tenth of a patch wide.
-    if (terrain.nature() && width > 140. && width < 4200. && plan.resolution == 32 && terrain.wildAt(nodeCenterDirection(node)) >= 1.0) {
+    const bool plain = plan.resolution == 32 || width < 2250.; // (64 for a tile of 1.5 km with NatureParams::midGrid)
+    if (terrain.nature() && width > 140. && width < 4200. && plain && terrain.wildAt(nodeCenterDirection(node)) >= 1.0) {
         constexpr int many = 9;
         const NodeBounds area = nodeBounds(node);
         double h[many * many], most = 0.0;
@@ -283,17 +333,17 @@ ChunkMeshParams strataLandscape(const TerrainModel& terrain, const NodeId& node)
             if (j) { most = std::max(most, std::abs(h[k] - h[k - many])); }
         }
         const double lean = most * (many - 1) / width;
-        if (lean > 0.45) { return ChunkMeshParams{lean > 0.85 && width < 2100. && terrain.nature()->rockWalls <= 0.0 ? 128 : 64, true, 32}; } // (with a rock skin the land itself is not seen there)
+        if (lean > 0.45) { return ChunkMeshParams{lean > 0.85 && width < 2100. && terrain.nature()->rockWalls <= 0.0 ? 128 : 64, true, width < 2250. ? plan.resolution : 32}; } // (with a rock skin the land itself is not seen there)
     }
 
     // A tidal flat is all creeks and pools a few metres wide and a foot deep. On the common grid none of them could be held: kilometres of bare brown lay
     // there, and what water was left in them stood in polygons.
-    if (terrain.nature() && terrain.nature()->shores > 0.0 && terrain.nature()->sea && width < 2300. && plan.resolution == 32 && terrain.wildAt(nodeCenterDirection(node)) >= 1.0) {
+    if (terrain.nature() && terrain.nature()->shores > 0.0 && terrain.nature()->sea && width < 2300. && plain && terrain.wildAt(nodeCenterDirection(node)) >= 1.0) {
         const NodeBounds area = nodeBounds(node);
         for (int k = 0; k < 9; ++k) {
             const Vec3d at = faceUvToDirection(node.face, area.u0 + (0.1 + 0.4 * (k % 3)) * area.size, area.v0 + (0.1 + 0.4 * (k / 3)) * area.size);
             const double high = terrain.heightAt(at, width / 16.);
-            if (high > -2.5 && high < 1.6 && terrain.shelterAt(at) > 0.25) { return ChunkMeshParams{width < 160. ? 64 : 128, true, 32}; }
+            if (high > -2.5 && high < 1.6 && terrain.shelterAt(at) > 0.25) { return ChunkMeshParams{width < 160. ? 64 : 128, true, plan.resolution}; }
         }
     }
 
@@ -352,7 +402,8 @@ uint8_t detailByte(double v) {
 int chunkDetailResolution(const NodeId& node, double radiusM, const ChunkMeshParams& params) {
     // Refining the interior of a steep tile must not halve the resolution
     // of its erosion and normal survey. Match the original edge spacing.
-    const int cells = params.strataEdge > 0 ? params.strataEdge : params.resolution;
+    int cells = params.strataEdge > 0 ? params.strataEdge : params.resolution;
+    if (nodeEdgeLengthM(node, radiusM) < 2250.0) { cells = std::min(cells, 32); } // (more points to a border of these are no reason for fewer in the picture)
     return nodeEdgeLengthM(node, radiusM) < 25.0 * cells ? 64 : 128;
 }
 
@@ -363,7 +414,7 @@ struct DrawnPatch { const void* terrain = nullptr; uint64_t node = 0, land = 0; 
 constexpr size_t kDrawnKept = 1024; // (5 MB)
 std::mutex drawnLock;
 std::shared_ptr<const DrawnPatch>* drawnPatches() { static std::unique_ptr<std::shared_ptr<const DrawnPatch>[]> all(new std::shared_ptr<const DrawnPatch>[kDrawnKept]); return all.get(); }
-int finestLevel(double radiusM) { return levelForEdgeLength(radiusM, 19.0); } // (as the game's finest patch: PlanetActor.cpp, MaxLevel)
+int finestLevel(const TerrainModel& t) { return levelForEdgeLength(t.radiusM(), t.params().finestTileM); } // (as the game's finest patch: PlanetActor.cpp, MaxLevel)
 
 std::shared_ptr<const DrawnPatch> keepDrawn(const TerrainModel& terrain, const ChunkMesh& mesh, int cells) {
     auto one = std::make_shared<DrawnPatch>();
@@ -389,15 +440,34 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
     const bool split = edgeCells != n;
     const int stride = n / edgeCells; // this many cells of the middle to one of the edge
     const double edgeStep = nodeEdgeLengthM(node, radius) / static_cast<double>(edgeCells);
-    const double minWavelength = chunkMinWavelengthM(node, radius, edgeCells);
+    const double minWavelength = shownWavelengthM(terrain, node, edgeCells);
     // Each size of patch used to ask for its border at the fineness of its own edge. A gorge or a crest that the larger of two neighbours
     // could not carry was gone from its border and still in the other's: slits of 30 to 60 m stood open in the mountains two kilometres
     // off. In the open country the border therefore asks nearly the same question, whatever the size of the patch: at 9 m, and at rather less
     // than half the distance between its points where that is more. (Finer, and it is chance which gully a point hits: rows of teeth.
     // Coarser, and neighbours of two sizes part again. Measured both ways: Tools/planet_lab/more/gap.cpp and check_jagged.sh.)
     const bool sharedRim = params.sharedEdge && terrain.nature();
-    const double sharedM = std::min(minWavelength, std::max(9.0, params.sharedEdgeShare * edgeStep)), rimStep = sharedRim ? std::min(edgeStep, sharedM) : edgeStep;
-    const auto rimWave = [&](const Vec3d& dir) { return sharedRim ? lerpd(minWavelength, sharedM, saturate(terrain.wildAt(dir))) : minWavelength; };
+    int dense = 1; // points of the border to one of its land
+    bool whole = false, bare = false, older = false, broadTile = false; // (bare: every point of the border lies in the land itself, for all sizes the same; evened out over each size's own step they stood 11 m apart where a border crosses a cliff)
+    // (A tile that may carry a rock skin keeps its plain border: the skin counts the points. Larger ones carry none: buildCliffSkin.)
+    if (sharedRim && terrain.nature()->wholeBorders > 0.0 && (terrain.nature()->rockWalls <= 0.0 || (terrain.nature()->wallBorders > 0.0 && nodeEdgeLengthM(node, radius) > 4200.0))) {
+        const double width = nodeEdgeLengthM(node, radius), cell = width / n;
+        dense = width > 7000.0 ? 1 : cell > 40.0 ? 4 : cell > 18.0 ? 2 : 1; // (so that its points lie 12 m apart; those of tiles smaller than 700 m do already)
+        broadTile = terrain.nature()->wideBorders > 0.0 && width > 7000.0 && width < 60000.0; // (those from 12 to 49 km: cut on demand, below, and asked at 48 m: at 9 m one of them cost 300 ms, for a gain nobody sees from there)
+        bare = width < 7000.0 || broadTile;
+        for (int k = 0; bare && !older && k < 9; ++k) { if (terrain.wildAt(faceUvToDirection(node.face, bounds.u0 + bounds.size * 0.5 * (k % 3), bounds.v0 + bounds.size * 0.5 * (k / 3))) < 1.0) { older = true; } }
+        // The older land that is kept round settlements, too (walls of 55 m stood in the mountains round the first valley), but no tile that a settlement's
+        // own ground reaches, and none of the small ones, which are the land one stands on.
+        if (older) {
+            // (wholeBorders 2: all but the finest, 24 m wide, which alone are walked on. At a cliff a tile of 200 m stood beside one of 50 m with a slit as high as the wall.)
+            bare = width > (terrain.nature()->wholeBorders > 1.5 ? 40.0 : 330.0) && clearOfTowns(terrain, node);
+            if (!bare) { dense = 1; }
+        }
+        whole = bare && cell > (terrain.nature()->wholeBorders > 1.5 ? 1.0 : 4.0);
+    }
+    // (The older land is smooth between its cliffs, so there the common question is asked at 3 m and no teeth come of it; small tiles then agree as well.)
+    const double sharedM = std::min(minWavelength, broadTile ? 48.0 : bare ? (older && terrain.nature()->wholeBorders > 1.5 ? 3.0 : 9.0) : std::max(9.0, params.sharedEdgeShare * edgeStep)), rimStep = sharedRim ? std::min(edgeStep, sharedM) : edgeStep;
+    const auto rimWave = [&](const Vec3d& dir) { return bare ? sharedM : sharedRim ? lerpd(minWavelength, sharedM, saturate(terrain.wildAt(dir))) : minWavelength; };
 
     outMesh.node = node;
     outMesh.positions.clear();
@@ -407,6 +477,8 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
     outMesh.masks.clear();
     outMesh.steep.clear();
     outMesh.broad.clear();
+    outMesh.land.clear();
+    outMesh.places.clear();
     const bool retainErosion = terrain.hasActiveStamps();
     const size_t grid = static_cast<size_t>(n + 1);
     outMesh.masks.reserve(grid * (grid + (params.skirts ? 8 : 0)));
@@ -414,7 +486,7 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
     outMesh.cellSizeM = nodeEdgeLengthM(node, radius) / static_cast<double>(n);
 
     const Vec3d centerDir = nodeCenterDirection(node);
-    outMesh.origin = centerDir * (radius + terrain.heightAt(centerDir, minWavelength));
+    outMesh.origin = centerDir * (radius + terrain.heightDrawn(centerDir, minWavelength));
 
     // Where a fine middle meets its coarse edge within a few cells, the two ground heights differ by metres and the seam stands
     // up as a row of teeth. In the open country the coarse ground is therefore carried on inward from the edge, and the fine one
@@ -458,7 +530,7 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
                 wave = lerpd(minWavelength, outMesh.cellSizeM, calmRim ? (rim > 0 ? 1.0 : 0.0) : smoothstep(0., split ? 1.5 * stride : 2., rim));
             }
             if (sharedRim && fromRim(i, j) == 0) { wave = rimWave(dir); }
-            const TerrainSample sample = terrain.sampleAt(dir, wave);
+            const TerrainSample sample = terrain.sampleDrawn(dir, wave);
             if (keep) { outMesh.samples.push_back(sample); }
             const double h = sample.heightM;
             const size_t idx = sampleIndex(i, j);
@@ -469,7 +541,7 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
                 if (const double open = channelAt(sample); open > 0.0) {
                     if (channel.empty()) { channel.assign(samples.size(), 0.0f); edgeHeights.assign(samples.size(), 0.0f); }
                     channel[idx] = static_cast<float>(open);
-                    if (fromRim(i, j) == 0) { const TerrainSample close = terrain.sampleAt(dir, outMesh.cellSizeM); edgeHeights[idx] = static_cast<float>(close.heightM); sampleWaters[idx] = static_cast<float>(close.waterHeightM); }
+                    if (fromRim(i, j) == 0) { const TerrainSample close = terrain.sampleDrawn(dir, outMesh.cellSizeM); edgeHeights[idx] = static_cast<float>(close.heightM); sampleWaters[idx] = static_cast<float>(close.waterHeightM); }
                 }
             }
             SurfaceMasks mask;
@@ -510,7 +582,7 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
                     for (const double h : around) { rise = std::max(rise, std::fabs(h - sampleHeights[idx])); sum += h; }
                     const Vec3d side = normalized(cross(std::fabs(dir.z) < 0.999 ? Vec3d(0.0, 0.0, 1.0) : Vec3d(1.0, 0.0, 0.0), dir)), ahead = cross(dir, side);
                     const double q = rimStep / radius;
-                    const double w = tooSteep(rise, rimStep) * terrain.wildAt(dir);
+                    const double w = bare ? 0.0 : tooSteep(rise, rimStep) * terrain.wildAt(dir);
                     if (w > 0.0) { sampleHeights[idx] = lerpd(sampleHeights[idx], 0.5 * meanHeight(terrain, dir, side * q, ahead * q, sampleHeights[idx], rimM) + 0.125 * sum, w); share[idx] = -1.0; any = true; }
                     continue;
                 }
@@ -562,8 +634,12 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
         for (int s = 0; s < 4; ++s) {
             for (int k = 0; k <= n; ++k) {
                 const size_t idx = s == 0 ? sampleIndex(0, k) : s == 1 ? sampleIndex(n, k) : s == 2 ? sampleIndex(k, 0) : sampleIndex(k, n);
-                more[s].push_back(sampleHeights[idx] - terrain.heightAt(sampleDirs[idx], minWavelength));
+                more[s].push_back(sampleHeights[idx] - terrain.heightDrawn(sampleDirs[idx], minWavelength));
             }
+        }
+        // (A bare border is as rough as the land, and its ups and downs stood as rows of teeth on the cells beside it. Only the calm part of the difference runs inward.)
+        for (int turn = 0; bare && turn < 6; ++turn) {
+            for (std::vector<double>& side : more) { const std::vector<double> was(side); for (size_t k = 1; k + 1 < side.size(); ++k) { side[k] = 0.25 * (was[k - 1] + 2.0 * was[k] + was[k + 1]); } }
         }
         const auto share = [](int cellsIn) { return 1.0 - smoothstep(0.0, 6.0, cellsIn); };
         for (int j = 1; j < n; ++j) {
@@ -575,13 +651,14 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
                 const double l = share(i), r = share(n - i), b = share(j), u = share(n - j);
                 const double sides = l * more[0][y] + r * more[1][y] + b * more[2][x] + u * more[3][x];
                 const double corners = l * b * more[0][0] + l * u * more[0][static_cast<size_t>(n)] + r * b * more[1][0] + r * u * more[1][static_cast<size_t>(n)];
-                sampleHeights[idx] += (sides - corners) * saturate(terrain.wildAt(sampleDirs[idx]));
+                sampleHeights[idx] += (sides - corners) * (bare ? 1.0 : saturate(terrain.wildAt(sampleDirs[idx])));
                 samples[idx] = sampleDirs[idx] * (radius + sampleHeights[idx]);
             }
         }
     }
 
-    if (split) {
+    // (With a bare border nothing has to be carried over: every point of it lies in the land, as the middle does.)
+    if (split && !bare) {
         // Each odd perimeter sample lies on the original triangle edge.
         // This works independently of the adjacent terrain LOD and across
         // cube faces. Even samples use exactly the original directions.
@@ -711,8 +788,8 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
         }
     }
     outMesh.surfaceVertexCount = static_cast<uint32_t>(outMesh.positions.size());
-    if (terrain.nature() && !strata && params.sharedEdge && node.level == finestLevel(radius) && terrain.wildAt(centerDir) >= 1.0) { keepDrawn(terrain, outMesh, n); }
-    if (terrain.nature() && terrain.wildAt(node.level > 3 ? nodeCenterDirection(node) : sampleDirs[0]) > 0.0) {
+    if (terrain.nature() && !strata && params.sharedEdge && node.level == finestLevel(terrain) && terrain.wildAt(centerDir) >= 1.0) { keepDrawn(terrain, outMesh, n); }
+    if (terrain.nature() && terrain.lifeAt(node.level > 3 ? nodeCenterDirection(node) : sampleDirs[0]) > 0.0) {
         // (Twice the mean over a square: as smooth as a bell, and no direction of the grid stands out.)
         const int wide = static_cast<int>(clampd(std::lround(1.2 / outMesh.cellSizeM), 1.0, 3.0));
         outMesh.broad = outMesh.normals;
@@ -737,7 +814,7 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
         bool any = false;
         for (size_t v = 0; v < surfaceVertices; ++v) {
             const double lean = dot(toDouble(outMesh.normals[v]), sampleDirs[v]);
-            own[v] = lean < 0.80 ? static_cast<float>((1.0 - smoothstep(0.52, 0.80, lean)) * terrain.wildAt(sampleDirs[v])) : 0.0f; // (59 and 37 degrees)
+            own[v] = lean < 0.80 ? static_cast<float>((1.0 - smoothstep(0.52, 0.80, lean)) * terrain.lifeAt(sampleDirs[v])) : 0.0f; // (59 and 37 degrees)
             any = any || own[v] > 0.0f;
         }
         if (any) {
@@ -773,6 +850,99 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
     }
     outMesh.surfaceIndexCount = static_cast<uint32_t>(outMesh.indices.size());
 
+    const uint32_t further = static_cast<uint32_t>(outMesh.positions.size());
+    std::vector<uint32_t> starts; // where the further points of each piece of the border begin, side by side, and one more for the end
+    const auto piece = [n](int side, int k) { return static_cast<size_t>(side * n + k); };
+    if (whole) {
+        // The four sides in the order of the skirts: bottom, right, top (right to left), left (top to bottom).
+        for (int side = 0; side < 4; ++side) {
+            const auto corner = [&](int q) { return side == 0 ? sampleIndex(q, 0) : side == 1 ? sampleIndex(n, q) : side == 2 ? sampleIndex(n - q, n) : sampleIndex(0, n - q); };
+            struct Point { Vec3d dir; double height, water, column, row; };
+            const auto ask = [&](double along) {
+                const double column = side == 0 ? along : side == 1 ? n : side == 2 ? n - along : 0.0, row = side == 0 ? 0.0 : side == 1 ? along : side == 2 ? n : n - along;
+                const Vec3d dir = faceUvToDirection(node.face, bounds.u0 + cellUv * column, bounds.v0 + cellUv * row);
+                const TerrainSample s = terrain.sampleDrawn(dir, rimWave(dir)); // (as a finer tile asks for its own corner here)
+                return Point{dir, s.heightM, s.waterHeightM, column, row};
+            };
+            const auto lay = [&](const Point& at, size_t a, size_t b, double q) {
+                outMesh.positions.push_back(toFloat(at.dir * (radius + at.height) - outMesh.origin));
+                outMesh.normals.push_back(toFloat(normalized(toDouble(outMesh.normals[a]) * (1.0 - q) + toDouble(outMesh.normals[b]) * q)));
+                outMesh.heights.push_back(static_cast<float>(at.height));
+                outMesh.waters.push_back(static_cast<float>(at.water));
+                outMesh.masks.push_back(outMesh.masks[q < 0.5 ? a : b]);
+                outMesh.places.push_back({static_cast<float>(at.column), static_cast<float>(at.row), -1});
+                radialDirs.push_back(at.dir);
+            };
+            if (broadTile) {
+                // A piece of 100 to 400 m is cut in halves for as long as the land lies further off it than one sees from ten kilometres up. With points 24 to 48 m apart everywhere
+                // such a tile cost thirty times as much, and it is the first that a start waits for.
+                const double most = 4.0 + 6.0 * saturate((outMesh.cellSizeM - 90.0) / 300.0), least = 20.0 / outMesh.cellSizeM;
+                const auto halve = [&](const auto& self, int k, double from, double fromM, double to, double toM, size_t a, size_t b) -> void {
+                    const Point middle = ask(0.5 * (from + to));
+                    const bool first = to - from > 0.99; // (always once more: a gully in one half does not show in the middle)
+                    if (!first && std::fabs(middle.height - 0.5 * (fromM + toM)) < most) { return; }
+                    if (to - from > 2.0 * least) { self(self, k, from, fromM, 0.5 * (from + to), middle.height, a, b); }
+                    lay(middle, a, b, 0.5 * (from + to) - k);
+                    if (to - from > 2.0 * least) { self(self, k, 0.5 * (from + to), middle.height, to, toM, a, b); }
+                };
+                for (int k = 0; k < n; ++k) {
+                    const size_t a = corner(k), b = corner(k + 1);
+                    starts.push_back(static_cast<uint32_t>(outMesh.positions.size()));
+                    halve(halve, k, k, sampleHeights[a], k + 1.0, sampleHeights[b], a, b);
+                }
+                continue;
+            }
+            // Points 12 m apart at most, the same ones for every size of tile. Where the border crosses a cliff, 70 m high within
+            // 24 m of ground, a straight piece passes 17 m beside it: there, and one piece to either side, they lie 3 m apart.
+            const int many = n * dense, finer = std::max(1, static_cast<int>(std::lround(outMesh.cellSizeM / dense / 3.0)));
+            std::vector<Point> points(static_cast<size_t>(many));
+            std::vector<double> line(static_cast<size_t>(many) + 1);
+            for (int e = 0; e <= many; ++e) {
+                if (e % dense == 0) { line[static_cast<size_t>(e)] = sampleHeights[corner(e / dense)]; }
+                else { points[static_cast<size_t>(e)] = ask(static_cast<double>(e) / dense); line[static_cast<size_t>(e)] = points[static_cast<size_t>(e)].height; }
+            }
+            const auto steep = [&](int e) { return e >= 0 && e < many && std::fabs(line[static_cast<size_t>(e) + 1] - line[static_cast<size_t>(e)]) > 0.6 * outMesh.cellSizeM / dense; };
+            for (int k = 0; k < n; ++k) {
+                const size_t a = corner(k), b = corner(k + 1);
+                starts.push_back(static_cast<uint32_t>(outMesh.positions.size()));
+                for (int e = k * dense; e < (k + 1) * dense; ++e) {
+                    const int parts = finer > 1 && (steep(e - 1) || steep(e) || steep(e + 1)) ? finer : 1;
+                    for (int f = e % dense == 0 ? 1 : 0; f < parts; ++f) {
+                        const double along = (e + static_cast<double>(f) / parts) / dense, q = along - k;
+                        const Point at = f == 0 ? points[static_cast<size_t>(e)] : ask(along);
+                        lay(at, a, b, q);
+                    }
+                }
+            }
+        }
+        starts.push_back(static_cast<uint32_t>(outMesh.positions.size()));
+        // Every triangle at the border is cut into as many as its side has pieces.
+        const auto put = [&](uint32_t a, uint32_t b, uint32_t c) { outMesh.land.insert(outMesh.land.end(), {a, b, c}); };
+        outMesh.land.reserve(outMesh.indices.size() + static_cast<size_t>(4 * n + 5 * (starts.back() - further)) * 9);
+        const auto cut = [&](uint32_t p, uint32_t q, uint32_t r, int firstSide, int firstK, int nextSide, int nextK) { // (pq and qr may lie on the border; -1: they do not)
+            std::vector<uint32_t> a{p}, b{q};
+            if (firstSide >= 0) { for (uint32_t e = starts[piece(firstSide, firstK)]; e < starts[piece(firstSide, firstK) + 1]; ++e) { a.push_back(e); } }
+            if (nextSide >= 0) { for (uint32_t e = starts[piece(nextSide, nextK)]; e < starts[piece(nextSide, nextK) + 1]; ++e) { b.push_back(e); } }
+            b.push_back(r);
+            if (firstSide < 0) { for (size_t e = 0; e + 1 < b.size(); ++e) { put(p, b[e], b[e + 1]); } return; }
+            if (nextSide < 0) { a.push_back(q); for (size_t e = 0; e + 1 < a.size(); ++e) { put(a[e], a[e + 1], r); } return; }
+            // (Both sides are cut, a corner of the tile: back from the corner, a step along one and a step along the other.)
+            put(a.back(), q, b[1]);
+            size_t e = a.size() - 1, f = 1;
+            while (e > 0 || f + 1 < b.size()) {
+                if (e > 0) { put(a[e - 1], a[e], b[f]); --e; }
+                if (f + 1 < b.size()) { put(a[e], b[f], b[f + 1]); ++f; }
+            }
+        };
+        for (int j = 0; j < n; ++j) {
+            for (int i = 0; i < n; ++i) {
+                const uint32_t v00 = vertexIndex(i, j), v10 = vertexIndex(i + 1, j), v01 = vertexIndex(i, j + 1), v11 = vertexIndex(i + 1, j + 1);
+                cut(v00, v10, v11, j == 0 ? 0 : -1, i, i == n - 1 ? 1 : -1, j);
+                cut(v11, v01, v00, j == n - 1 ? 2 : -1, n - 1 - i, i == 0 ? 3 : -1, n - 1 - j);
+            }
+        }
+    }
+
     if (params.skirts) {
         // The curtain is deep enough to close the gap to a neighbour drawn one level coarser, whose
         // ground can differ by the gullies it is too coarse to show: a few cells' height on a mountainside.
@@ -785,6 +955,16 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
         for (std::vector<uint32_t>& edge : edges) {
             edge.reserve(vertsPerSide);
         }
+        std::vector<uint8_t> corners[4]; // (which of a side's points are corners of the land: the strips ask the ground at those only)
+        if (whole) {
+            for (int side = 0; side < 4; ++side) {
+                for (int k = 0; k <= n; ++k) {
+                    edges[side].push_back(side == 0 ? vertexIndex(k, 0) : side == 1 ? vertexIndex(n, k) : side == 2 ? vertexIndex(n - k, n) : vertexIndex(0, n - k));
+                    corners[side].push_back(1);
+                    if (k < n) { for (uint32_t e = starts[piece(side, k)]; e < starts[piece(side, k) + 1]; ++e) { edges[side].push_back(e); corners[side].push_back(0); } }
+                }
+            }
+        } else {
         for (int i = 0; i <= n; ++i) { // bottom, left to right
             edges[0].push_back(vertexIndex(i, 0));
         }
@@ -797,6 +977,7 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
         for (int j = n; j >= 0; --j) { // left, top to bottom
             edges[3].push_back(vertexIndex(0, j));
         }
+        }
         // The four aprons first, then the four curtains hung from them: eight strips of one border's
         // length each, in the same order both times (the game tells a skirt vertex's place by that).
         std::vector<uint32_t> aprons[4];
@@ -805,12 +986,23 @@ void buildChunkMesh(const TerrainModel& terrain, const NodeId& node, const Chunk
         for (int side = 0; side < 4; ++side) {
             aprons[side].reserve(vertsPerSide);
             appendApronStrip(terrain, edges[side], radialDirs, stride, apronOut, edgeStep, minWavelength,
-                             recessM, outMesh, aprons[side]);
+                             recessM, outMesh, aprons[side], whole ? &corners[side] : nullptr, whole && terrain.nature()->wholeBorders > 1.5);
         }
         for (int side = 0; side < 4; ++side) {
             appendSkirtStrip(aprons[side], radialDirs, 0.0, skirtDepth, outMesh, unused);
         }
+        for (int strip = 0; whole && strip < 8; ++strip) {
+            const int side = strip % 4;
+            for (const uint32_t v : edges[side]) {
+                ChunkMesh::Place at{0.0f, 0.0f, side};
+                if (v < further) { at.column = static_cast<float>(v % vertsPerSide); at.row = static_cast<float>(v / vertsPerSide); }
+                else { at = outMesh.places[v - further]; at.side = side; }
+                outMesh.places.push_back(at);
+            }
+        }
     }
+
+    if (whole) { outMesh.land.insert(outMesh.land.end(), outMesh.indices.begin() + outMesh.surfaceIndexCount, outMesh.indices.end()); }
 
     outMesh.boundingRadiusM = std::sqrt(maxDistSq) +
                               (params.skirts ? edgeStep * (kSkirtCells + kApronOutCells + kApronDownCells) + 0.1 : 0.0);
@@ -861,7 +1053,7 @@ void buildChunkDetail(const TerrainModel& terrain, const NodeId& node, int size,
             for (int i = -1; i <= cells + 1; ++i) {
                 const bool inside = i > 0 && j > 0 && i < cells && j < cells;
                 own[static_cast<size_t>(j + 1) * wide + static_cast<size_t>(i + 1)] = inside ? drawn->samples[static_cast<size_t>(j) * static_cast<size_t>(cells + 1) + static_cast<size_t>(i)]
-                    : terrain.sampleAt(faceUvToDirection(node.face, bounds.u0 + bounds.size * i / cells, bounds.v0 + bounds.size * j / cells), drawn->cellSizeM);
+                    : terrain.sampleDrawn(faceUvToDirection(node.face, bounds.u0 + bounds.size * i / cells, bounds.v0 + bounds.size * j / cells), drawn->cellSizeM);
             }
         }
     }
@@ -888,7 +1080,7 @@ void buildChunkDetail(const TerrainModel& terrain, const NodeId& node, int size,
             const auto dir = faceUvToDirection(node.face, bounds.u0 + texelUv * x, bounds.v0 + texelUv * y);
             const size_t index = base + static_cast<size_t>(x + 1);
             dirs[index] = dir;
-            samples[index] = cells > 0 ? known(x, y) : terrain.sampleAt(dir, minWavelength);
+            samples[index] = cells > 0 ? known(x, y) : terrain.sampleDrawn(dir, minWavelength);
             points[index] = dir * (radius + samples[index].heightM);
         }
     };
@@ -939,7 +1131,7 @@ void buildChunkDetail(const TerrainModel& terrain, const NodeId& node, int size,
                     const double painted = riverPainted(at.riverPlainHalfM, meshWave);
                     // (Taken over from the mesh the distance is that of its nearest corner, too rough for a line.)
                     if (painted > 0.0 && at.riverMiddleM < at.riverHalfM + texelM + (cells > 0 ? 1.5 * drawn->cellSizeM : 0.0)) {
-                        wet = painted * riverShare(terrain, dirs[index], cells > 0 ? terrain.sampleAt(dirs[index], minWavelength) : at, texelM);
+                        wet = painted * riverShare(terrain, dirs[index], cells > 0 ? terrain.sampleDrawn(dirs[index], minWavelength) : at, texelM);
                     }
                 }
                 texel[2] = detailByte(255.0 * std::sqrt(saturate(wet))); // (a root, so that a thin river far off is not lost in eight bits)
@@ -962,7 +1154,7 @@ void buildChunkDetail(const TerrainModel& terrain, const NodeId& node, int size,
 
 DrawnGround drawnGroundAt(const TerrainModel& terrain, const Vec3d& unitDir) {
     if (!terrain.nature() || terrain.wildAt(unitDir) < 1.0) { const TerrainSample s = terrain.sampleAt(unitDir); return {s.heightM, s.waterHeightM > s.heightM - 0.20}; }
-    const NodeId node = nodeContaining(unitDir, finestLevel(terrain.radiusM()));
+    const NodeId node = nodeContaining(unitDir, finestLevel(terrain));
     const uint64_t id = packNodeId(node), land = terrain.landSerial();
     const auto fits = [&](const std::shared_ptr<const DrawnPatch>& q) { return q && q->terrain == &terrain && q->node == id && q->land == land; };
     static thread_local std::shared_ptr<const DrawnPatch> last;
@@ -989,7 +1181,7 @@ DrawnGround drawnGroundAt(const TerrainModel& terrain, const Vec3d& unitDir) {
 
 DrawnGround nearlyDrawnGroundAt(const TerrainModel& terrain, const Vec3d& unitDir) {
     if (!terrain.nature() || terrain.wildAt(unitDir) < 1.0) { return drawnGroundAt(terrain, unitDir); }
-    const NodeId node = nodeContaining(unitDir, finestLevel(terrain.radiusM()));
+    const NodeId node = nodeContaining(unitDir, finestLevel(terrain));
     const int n = landscapeResolution(terrain, node);
     const double wave = chunkMinWavelengthM(node, terrain.radiusM(), n);
     const NodeBounds box = nodeBounds(node);
@@ -999,13 +1191,26 @@ DrawnGround nearlyDrawnGroundAt(const TerrainModel& terrain, const Vec3d& unitDi
     const double a = x - i, b = y - j;
     DrawnGround out;
     const auto corner = [&](int di, int dj) {
-        const TerrainSample s = terrain.sampleAt(faceUvToDirection(node.face, box.u0 + box.size * (i + di) / n, box.v0 + box.size * (j + dj) / n), wave);
+        const TerrainSample s = terrain.sampleDrawn(faceUvToDirection(node.face, box.u0 + box.size * (i + di) / n, box.v0 + box.size * (j + dj) / n), wave);
         out.wet = out.wet || s.waterHeightM > s.heightM - 0.20;
         return s.heightM;
     };
     const double low = corner(0, 0), high = corner(1, 1);
     out.heightM = a >= b ? low + (corner(1, 0) - low) * (a - b) + (high - low) * b : low + (corner(0, 1) - low) * (b - a) + (high - low) * a;
     return out;
+}
+
+double landError(const TerrainModel& terrain, const NodeId& node) {
+    const double edge = nodeEdgeLengthM(node, terrain.radiusM());
+    double sum = 0.0;
+    for (uint32_t i = 0; i < 9; ++i) {
+        const uint32_t column = i % 3, row = i / 3;
+        const NodeId place{node.face, static_cast<uint8_t>(node.level + 2), node.x * 4 + column + (column ? 1 : 0), node.y * 4 + row + (row ? 1 : 0)};
+        const Vec3d at = nodeCenterDirection(place);
+        const double off = terrain.heightAt(at, 1.2 * edge / 32.0) - terrain.heightAt(at, 1.2 * edge / 64.0);
+        sum += off * off;
+    }
+    return std::sqrt(sum / 9.0) / edge;
 }
 
 } // namespace planet
