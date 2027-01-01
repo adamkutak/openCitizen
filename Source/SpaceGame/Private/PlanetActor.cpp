@@ -1529,6 +1529,9 @@ namespace
 	// A square of painted wood with edges like a ruler stood for a minute among real trees (t37w, 30 December). Its trees were made and waited, not for good land but for the last tile: seen from 700 m
 	// up a square 400 m ahead counted as one at the feet, and farther out it was asked how large the tile is, not how far it is off. And a single tree over the finished tile kept its square away
 	// for good, 8 of 47 in the mountains. Now a square asks only whether its trees would hang or be buried, the land it waits for comes first, and what is still wrong when all is made goes a step finer.
+	// (-PriorSeenFirst takes it away: after a leap first the land that fills the picture, then what is far too coarse in it, then the rest. A hundred stand-ins behind the eye and beyond the horizon came before the one tile of
+	// 49 km under the whole middle distance was refined, and a hundred finished squares of trees waited for it: painted woods for 25 seconds.)
+	bool SeenFirst() { static const bool bOn = !FParse::Param(FCommandLine::Get(), TEXT("PriorSeenFirst")); return bOn; }
 	bool LandForWoods() { static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("LandForWoods")); return bOn; } // (until seen)
 	// Farther away than this a cell of trees stands on the net it was judged on; nearer it is made again on the land itself, while its trees are still small on the screen.
 	double NetTreesFrom();
@@ -8672,7 +8675,7 @@ void APlanetActor::ShowFinishedWork()
 				if (Lies == INDEX_NONE) { return true; }
 				const double Edge = planet::nodeEdgeLengthM(planet::nodeContaining(Spot, Lies), Model->radiusM());
 				const bool bNear = bNearSeen && Away < 300., bSeen = bNear || PlanetUnreal::Direction(Off).Dot(StreamLook) > .3 * Flat;
-				if (bSeen && Edge > (bNear ? NearEdgeM : 8. * Away)) { return true; }
+				if (bSeen && Edge > (bNear ? NearEdgeM : FMath::Max(SeenFirst() && SeenFromM > 200. ? 3200. : 0., 8. * Away))) { return true; } // (a tile of 3 km has points every 24 m)
 			}
 			return false;
 		}
@@ -9947,6 +9950,9 @@ void APlanetActor::UpdateTerrain(const planet::Vec3d& CameraPlanetM, const doubl
 	{
 		for (const double Ahead : {0., 2., 8.}) { if (TerrainDepthAt(CameraPlanetM + VelocityMps * Ahead) == INDEX_NONE) { NearCount = 0; } }
 	}
+	// (From so high the finest tiles are under the picture's lower edge, and thirty of them, some three seconds, went before the land one sees. Closing the view with the coarsest land and then refining all of it
+	// evenly was no cure: after ten seconds the slope in front was still paint where a wood had stood after six. So the nine nearest stay single tiles and all that is missing comes as large as it looks.)
+	const bool bSeenFirst = SeenFirst() && Model->nature() && !Stream->bFlying && !bVistaFrustumActive && !bVistaFastUpload && !Stream->Arrival.IsSet() && !Stream->Landing.IsSet();
 	// (-EvenSteps: two levels at a time, what looks coarsest from here or from the landing place first, and what is out of the picture later. Until seen.)
 	static const bool bEven = PlanetUnreal::Bundled(TEXT("EvenSteps"));
 	planet::TileCoarseness Coarseness;
@@ -9986,11 +9992,11 @@ void APlanetActor::UpdateTerrain(const planet::Vec3d& CameraPlanetM, const doubl
 			for (Up = Node; !Error && Up.level > 4;) { Up = {Up.face, uint8(Up.level - 1), Up.x >> 1, Up.y >> 1}; Error = LandErrors.Find(planet::packNodeId(Up)); }
 			return Counts * (Error ? FMath::Clamp(.2 + 2400. * *Error, .2, 12.) : 1.);
 		};
-		Coarseness = [&, Matters](const planet::NodeId& Node)
+		Coarseness = [&, Matters, bColumn = bool(Column)](const planet::NodeId& Node)
 		{
 			const double Edge = planet::nodeEdgeLengthM(Node, Radius);
 			const planet::Vec3d Middle = planet::nodeCenterDirection(Node) * GroundRadiusM;
-			const double First = Column && Column(Node) ? 1.e4 : 1.;
+			const double First = bColumn && Column(Node) ? 1.e4 : 1.;
 			const auto From = [&](const planet::Vec3d& Eye) { return FMath::Max3(1., planet::length(Eye) - GroundRadiusM, planet::length(Middle - Eye) - .71 * Edge); };
 			const double Away = Arrival ? FMath::Min(From(CameraPlanetM), From(Arrival->positionM)) : From(CameraPlanetM);
 			// (The land round the feet, or round the place where the ship will stand, counts eight times: it has to be there first.)
@@ -10000,6 +10006,25 @@ void APlanetActor::UpdateTerrain(const planet::Vec3d& CameraPlanetM, const doubl
 		};
 	}
 	planet::TileSteps Steps;
+	if (bSeenFirst)
+	{
+		Steps.bySize = AltitudeM > 200.;
+		// (Of a tile of 49 km at the feet of a hill sixteen quarters were made before one of them showed, most of them out of the picture. Near the eye only what lies in it goes two steps.)
+		if (Steps.bySize && !Column)
+		{
+			Column = [Radius, CameraPlanetM, GroundRadiusM, this](const planet::NodeId& Node)
+			{
+				const double Edge = planet::nodeEdgeLengthM(Node, Radius);
+				return Edge > 800. && planet::length(planet::nodeCenterDirection(Node) * GroundRadiusM - CameraPlanetM) - .71 * Edge < 3000. && SightRank(Node, CameraPlanetM, PlannedLook) == 0;
+			};
+		}
+		const double HorizonSeenM = FMath::Sqrt(2. * Radius * FMath::Max(2., AltitudeM)) + 30000.; // (30 km more: peaks stand out behind it)
+		Steps.seen = [&, HorizonSeenM](const planet::NodeId& Node)
+		{
+			const double Off = planet::length(planet::nodeCenterDirection(Node) * GroundRadiusM - CameraPlanetM) - .71 * planet::nodeEdgeLengthM(Node, Radius);
+			return Off < 3000. || (Off < HorizonSeenM && SightRank(Node, CameraPlanetM, PlannedLook) < 2);
+		};
+	}
 	if (bFlying)
 	{
 		// What looks coarsest from anywhere on the way, and four times as much what the ship flies over, in a strip half as wide to each side as she is high.

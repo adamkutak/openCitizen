@@ -48,7 +48,9 @@ using TileCoarseness = std::function<double(const NodeId&)>;
 using TileAhead = std::function<bool(const NodeId&)>;
 // levels: how many levels finer one exchange goes (with coarseness). One is best for an eye that moves on: a tile gives way as soon as its four quarters are made, where it used to wait for sixteen.
 // most: more tiles than that standing, and the three merges that take most of them away come before every refinement; behind a ship they came last, which was never. 0: never.
-struct TileSteps { int levels = 2; std::size_t most = 0; };
+// seen: missing land that the picture shows. It comes first; then every step from a tile of at least `urgent` coarseness; then the land that is missing behind the eye and beyond the horizon. Empty: all missing land first.
+// bySize: the missing land in the picture comes as large as it looks, and not the nearest first (for an eye high above its nearest tiles).
+struct TileSteps { int levels = 2; std::size_t most = 0; TileAhead seen = {}; double urgent = 8.; bool bySize = false; };
 PLANET_API TerrainPlan planTerrainStream(const std::vector<uint64_t>& visible,
                                          const std::vector<NodeId>& nearestFirst, int horizonLevel,
                                          std::size_t nearCount = 9, int standsFor = kMaxQuadtreeLevel, std::size_t stepped = 9,

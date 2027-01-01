@@ -295,11 +295,23 @@ TerrainPlan planTerrainStream(const std::vector<uint64_t>& visible,
     // Prioritise the same locality for job launch and for publication.
     // A horizon seed consuming even one slot used to delay a ready large
     // exchange until every unrelated seed had finished.
-    for (size_t i=0; i<nearCount; ++i) {
+    // From above the nearest tiles lie under the picture's lower edge, and thirty of them, three seconds, stood before the land one sees: there the missing land comes as large as it looks.
+    const bool bySize = coarseness && steps.seen && steps.bySize;
+    for (size_t i=0; !bySize && i<nearCount; ++i) {
         while (fillIt != cover.end() && fillIt->rank==i)
             result.exchanges.push_back(std::move((fillIt++)->exchange));
         while (!coarseness && splitIt != replacements.end() && splitIt->rank==i)
             result.exchanges.push_back(std::move((splitIt++)->exchange));
+    }
+    // A stand-in of 49 km under the whole middle distance waited for a hundred others, most of them behind the eye, and a finished wood waited with it for 25 seconds.
+    if (coarseness && steps.seen && fillIt != cover.end()) {
+        const auto unseen = std::stable_partition(fillIt, cover.end(), [&](const auto& piece) { return steps.seen(unpackNodeId(piece.exchange.reveal.front())); });
+        if (bySize) {
+            for (auto it = fillIt; it != unseen; ++it) it->coarse = coarseness(unpackNodeId(it->exchange.reveal.front()));
+            std::stable_sort(fillIt, unseen, [](const auto& a, const auto& b) { return a.coarse > b.coarse; });
+        }
+        for (; fillIt != unseen; ++fillIt) result.exchanges.push_back(std::move(fillIt->exchange));
+        for (; splitIt != replacements.end() && splitIt->coarse >= steps.urgent; ++splitIt) result.exchanges.push_back(std::move(splitIt->exchange));
     }
     for (; fillIt!=cover.end(); ++fillIt) result.exchanges.push_back(std::move(fillIt->exchange));
     if (!cover.empty()) result.coverEnd = result.exchanges.size();
