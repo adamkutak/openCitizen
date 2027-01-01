@@ -67,6 +67,30 @@ namespace
 			Out.Add({Way*64.+FVector(0., 0., 40.), Way*18.+FVector(0., 0., 215.), 13.f, 5000.f, true});
 		}
 		Out.Append(Work, UE_ARRAY_COUNT(Work));
+		// Whole fronts out of the sun, so that the station shows its size (-PriorStationFloods: without them).
+		static const bool bFronts = !FParse::Param(FCommandLine::Get(), TEXT("PriorStationFloods"));
+		if (!bFronts) { return Out; }
+		const auto Round = [&](const double R, const double Z, const double AimR, const double AimZ, const float Half, const float Lux, const bool bWarm, std::initializer_list<double> Degrees)
+		{
+			for (const double Each : Degrees)
+			{
+				const double Turn = FMath::DegreesToRadians(Each);
+				const FVector Way(FMath::Cos(Turn), FMath::Sin(Turn), 0.);
+				Out.Add({Way*R+FVector(0., 0., Z), Way*AimR+FVector(0., 0., AimZ), Half, Lux, bWarm});
+			}
+		};
+		Round(158., 16., 46., 92., 17.f, 17000.f, true, {52., 100., 190., 260., 308.});	// the tower's lower tiers, from the inner edge of the ring
+		// (The upper tiers from the same edge at half the strength: they are to be there, not to compete.)
+		Round(158., 16., 38., 222., 10.f, 8500.f, true, {76., 145., 225., 284., 334.});
+		Round(158., 16., 33., 294., 9.f, 8500.f, true, {52., 120., 190., 260., 330.});
+		Round(158., 16., 30., 357., 8.f, 7000.f, true, {20., 90., 165., 240., 310.});
+		Round(33., 168., 19., 192., 42.f, 26000.f, true, {35., 155., 275.});	// its bare necks, from the roofs under them
+		Round(27., 242., 19., 272., 40.f, 26000.f, true, {35., 155., 275.});
+		Round(22., 316., 17.5, 332., 42.f, 22000.f, true, {35., 155., 275.});
+		Round(166., 13., 204., 24., 50.f, 30000.f, true, {20., 65., 110., 155., 200., 245., 290., 335.});	// the houses on the ring, from its inner edge
+		Round(22., -54., 6., -92., 24.f, 40000.f, false, {0., 120., 240.});	// down the mast, from the hub
+		Out.Add({FVector(470., 112., -4.), FVector(441., 92., 8.), 34.f, 40000.f, false});	// the control tower, from the landing deck
+		Out.Add({FVector(470., 52., -4.), FVector(441., 72., 8.), 34.f, 40000.f, false});
 		return Out;
 	}
 
