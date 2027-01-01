@@ -1,5 +1,6 @@
 #include "SpaceDailyLife.h"
 #include "SpaceBodySwing.h"
+#include "SpaceBodyTalkPlay.h"
 #include "SpaceCarryLife.h"
 #include "SpaceQuarterPatrons.h"
 #include "SpaceShip.h"
@@ -374,6 +375,24 @@ bool FSpaceDailyLife::FreeHands() const
 {
 	const FShown& Now = Routine.Now();
 	return !bOrders && !bDuty && !Fetching && (!Errand || Errand->Waits()) && Expects <= 0. && !Routine.Stopping() && Now.Item[0] == EItem::None && Now.Item[1] == EItem::None && Now.Placed[0] == EItem::None && Now.Placed[1] == EItem::None;
+}
+
+FSpaceDailyLife::ETalk FSpaceDailyLife::TalkOf(const ASpaceNpc& Who)
+{
+	const FSpaceDailyLife* Life = Who.Daily.Get();
+	if (!Life || Who.Mood != ASpaceNpc::EMood::Calm || Who.IsOutOfIt()) { return ETalk::None; }
+	const USkeletalMeshComponent* Legs = Who.BodyMesh();
+	const USpaceAnimInstance* Pose = Legs ? Cast<USpaceAnimInstance>(Legs->GetAnimInstance()) : nullptr;
+	const bool bTogether = Life->bInCompany && !Life->bAtShop && !Life->bResting;
+	// (The groups in the street keep their turns to themselves, the bridge knows only of the others.)
+	if ((Pose && Pose->Bridge.bIsSpeaking) || (bTogether && Life->bSaying)) { return ETalk::Speaks; }
+	return bTogether || Who.bInDialogue || Who.ChatWith.IsValid() || Who.StreetPeer.IsValid() || Who.OnNeighbourWalk() ? ETalk::Listens : ETalk::None;
+}
+
+bool FSpaceDailyLife::FreeForTalk(const ASpaceNpc& Who)
+{
+	const FSpaceDailyLife* Life = Who.Daily.Get();
+	return Life && Life->Routine.Idle() && Life->FreeHands() && !Life->Laden() && Who.Sitting < .05 && TalkOf(Who) != ETalk::None;
 }
 
 double FSpaceDailyLife::Mirth(const AActor* Whose)
@@ -918,6 +937,12 @@ EAct FSpaceDailyLife::Choose(const ASpaceNpc& Who, const EWhere At, const bool b
 		if (Offer.Where != At || !(Offer.Trades&Trade)) { continue; }
 		const FAct& Plan = ActOf(Offer.Act);
 		double Weight = Offer.Weight;
+		// (The gestures of a talk are captured ones, SpaceBodyTalkMoves.h, and play while there is nothing here for the hands to do. -PriorTalkMoves)
+		if (At == EWhere::Chat && (Offer.Act == EAct::TalkHands || Offer.Act == EAct::TalkOne || Offer.Act == EAct::TalkHip) && SpaceTalkMoves::On())
+		{
+			if (!bKeep) { Sum += Weight; List.Emplace(EAct::None, Weight); }
+			continue;
+		}
 		// (Nobody has a bag on a strap across the back: they walked with a fist at the chest that held nothing.)
 		static const bool bPriorStrap = FParse::Param(FCommandLine::Get(), TEXT("PriorStrap"));
 		if (Offer.Act == EAct::Strap && !bPriorStrap) { continue; }
@@ -1404,6 +1429,7 @@ bool FSpaceDailyLife::Tick(ASpaceNpc& Who, USpaceAnimInstance& Pose, const doubl
 				Life.Last[2] = Life.Last[1]; Life.Last[1] = Life.Last[0]; Life.Last[0] = Next;
 				Life.Wait = Life.bOrders ? .15 : At == EWhere::Watch ? .1 : .3+3.2*FMath::Square(Life.Roll());
 			}
+			else if (bBegin && At == EWhere::Chat && SpaceTalkMoves::On()) { Life.Wait = 9.+14.*Life.Roll(); Life.Routine = {}; } // (two or three turns of the talk)
 			else if (bBegin) { Life.Wait = At == EWhere::Walk ? FSpaceTownsfolk::Strolls() ? 25.+40.*Life.Roll() : 14.+20.*Life.Roll() : 2.+4.*Life.Roll(); Life.Routine = {}; }
 			else { Life.Wait = .2; }
 		}

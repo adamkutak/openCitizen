@@ -1,4 +1,5 @@
 #include "SpaceDailyStreet.h"
+#include "SpaceBodyBeside.h"
 
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -720,9 +721,21 @@ bool FSpaceDailyStreet::WalkWith(FGroup& Group, FMember& Me, ASpaceNpc& Who, con
 	Me.Behind = FMath::Max(0., Me.Behind-Dt);
 	// Beside them; where that is too narrow, a step behind.
 	const bool bThird = Group.Members.Num() > 2 && &Me == &Group.Members[2];
+	// Whoever leads turns round, and so do they, on their own spot, and are on the other side then. (Left behind by nearly three metres, they trotted after. -PriorRoundTogether.)
+	static const bool bRound = !FParse::Param(FCommandLine::Get(), TEXT("PriorRoundTogether"));
+	if (bRound && !bThird)
+	{
+		Group.Turned = FMath::Max(0., Group.Turned-Dt);
+		if (Lead->StreetVelocity.Size() > SpaceBody::FBeside::Walks)
+		{
+			if (!Group.Went.IsZero() && Group.Went.Dot(Way) < -.3) { Group.Turned = 1.6; SpaceBody::FBeside::Swaps(Group.Went.Dot(Way), (Who.FloorAt-Lead->FloorAt).Dot(Right), Group.Side); }
+			Group.Went = Way;
+		}
+	}
+	if (Group.Turned > 0.) { Me.Behind = 0.; }
 	const double Beside = bThird ? -Group.Side : Group.Side;
 	// (Into file before they get there, not once they have run into somebody. A third takes the whole pavement otherwise.)
-	if (!bStanding && FSpaceTownsfolk::Strolls() && (Me.Feels -= Dt) <= 0. && FSpaceDailyLife::SeenCm(Who) < 4500.)
+	if (!bStanding && Group.Turned <= 0. && FSpaceTownsfolk::Strolls() && (Me.Feels -= Dt) <= 0. && FSpaceDailyLife::SeenCm(Who) < 4500.)
 	{
 		Me.Feels = .22+.08*Who.Daily->Chance();
 		if (InTheWay(Group, Who, *Lead, Way, Right*Beside)) { Me.Behind = FMath::Max(Me.Behind, 1.3); }
@@ -745,6 +758,16 @@ bool FSpaceDailyStreet::WalkWith(FGroup& Group, FMember& Me, ASpaceNpc& Who, con
 	const FVector Between = FVector::VectorPlaneProject(Lead->FloorAt-Who.FloorAt, Up);
 	const bool bWaits = !bPriorHalt && bStanding && Me.Halted < 4.5 && Between.Size() > 62. && Between.Size() < 240.;
 	if (bWaits) { Pace = 0.; }
+	bool bComesRound = false; FVector Turns = Way;
+	if (bRound && Pace > 14. && Who.bIsMetaHumanBody && FSpaceDailyLife::SeenCm(Who) < 6500.)
+	{
+		const FVector Ahead = bStanding ? Want.GetSafeNormal() : Way, Aside = Up^Ahead;
+		double Along = Want.Dot(Ahead), Off = Want.Dot(Aside);
+		bComesRound = SpaceBody::FBeside::Steps(FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Who.Facing.Dot(Ahead), -1., 1.))), Who.Coast.Goes().Size(), Along, Off) && Who.RoundFor < 1.8;
+		Who.RoundFor = bComesRound ? Who.RoundFor+Dt : 0.;
+		if (Who.RoundFor > 0. || !bStanding) { Want = Ahead*Along+Aside*Off; Pace = FMath::Min(Want.Size(), 188.); }
+		if (bComesRound) { Turns = (Ahead+Aside*SpaceBody::FBeside::Over(Off)).GetSafeNormal(); }
+	}
 	if (Pace > 14.)
 	{
 		const FVector Was = Who.FloorAt;
@@ -757,6 +780,16 @@ bool FSpaceDailyStreet::WalkWith(FGroup& Group, FMember& Me, ASpaceNpc& Who, con
 	const bool bStill = bStanding && Speed < 12.;
 	const FVector Toward = (Lead->FloorAt-Who.FloorAt).GetSafeNormal();
 	Look = bStill ? (Lead->ChatWith == &Who ? Toward : (Toward+Lead->Facing).GetSafeNormal(UE_SMALL_NUMBER, Lead->Facing)) : Speed > 30. ? Want.GetSafeNormal() : Way;
+	if (bComesRound) { Look = Turns; }
+	// (Whoever they are with looks at this and that, and they turned along every time. The head goes there; the feet only when it has been a good way off for a moment, and then all the way.)
+	if (bRound && bStill && !bWaits)
+	{
+		const double Off = FMath::Acos(FMath::Clamp(Who.Facing.Dot(Look), -1., 1.));
+		Me.Wants = Off > .9 ? Me.Wants+Dt : 0.;
+		Me.bComes = Me.bComes ? Off > .12 : Me.Wants > .8;
+		if (!Me.bComes) { Who.Daily->Heed = FMath::Clamp(FMath::Atan2(Look.Dot(Up^Who.Facing), Look.Dot(Who.Facing)), -1.1, 1.1); Look = Who.Facing; }
+	}
+	else { Me.Wants = 0.; Me.bComes = false; }
 	if (bWaits)
 	{
 		Look = Who.Facing;

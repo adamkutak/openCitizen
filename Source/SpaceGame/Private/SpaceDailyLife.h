@@ -73,6 +73,11 @@ struct FSpaceDailyLife
 	/** Said by whoever they are with (SpaceDailyStreet.h). */
 	void Join(const bool bWith, const bool bSpeaks, const bool bShop) { bInCompany = bWith; bSaying = bSpeaks; bAtShop = bShop; if (!bWith) { bCross = bResting = false; } }
 	bool Company() const { return bInCompany; }
+	/** In a talk, and whose turn it is: with a friend, in a group in the street, with the player. Not who only rests or looks at a shop with somebody. */
+	enum class ETalk : uint8 { None, Speaks, Listens };
+	static ETalk TalkOf(const ASpaceNpc& Who);
+	/** In a talk, on their feet, both hands empty and nothing for them to do: the captured gestures of a talk may play. */
+	static bool FreeForTalk(const ASpaceNpc& Who);
 	bool OnDuty() const { return bDuty; }
 	/** What an act takes up stands there before they come for it. False: it stands there already. */
 	static bool LayOut(ASpaceNpc& Who, SpaceDaily::EAct Take, const FTransform& Work);
